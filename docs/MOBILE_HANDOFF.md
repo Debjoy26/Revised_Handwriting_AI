@@ -3,6 +3,9 @@
 Scope frozen: no new features, **automatic spelling replacement is NOT implemented**, no new backend. Statuses: **Android = build-verified, runtime-PENDING** (nothing has run on an Android device
 or emulator). iOS is a separate integration path (reuse the pipeline specification and models; the Java engine is not an iOS target).
 
+**Checkpoint roles.** Last code commit and the only installer-smoke evidence: `80f5f2ea06d48652aa5d14c342b7f4ebe7fde75b`. Previous handoff documentation checkpoint: `685629cb09201a09c827ff80c541e27bd938e092`. Later closure commits are **documentation-only**: they produced no new binaries and nothing was built or tested at them.
+Redistribution evidence (models, xmpcore) is unresolved and **no release or external-distribution approval is granted**; the installer dirty-tree reporting issue (section 6) remains unresolved.
+
 ## 1. Read these first
 
 | Document | What it gives you |
@@ -63,3 +66,8 @@ inaccurate dirty-tree classification: treat the flag as a **false positive of th
 Future remediation: move the scratch files outside the checkout (for example under `$RUNNER_TEMP`), check that the tree is clean **before** packaging, and verify the generated metadata (`dirty: false` / no "uncommitted changes" reason) in the report.
 
 The installer smoke evidence retained (on the build machine, in git-ignored `release-output/`; it is not in the repository, and the GitHub workflow artifacts expire after 7 days) in `release-output/ci-smoke-bf03ea2/` (first run, Windows failed on CRLF-converted word lists) and `release-output/ci-smoke-80f5f2e/` (second run, both jobs passed: build, silent install, installed `--self-check` only) belongs to source commits **`bf03ea2` and `80f5f2e`**, not to any later docs-only commit.
+
+## 7. Retained local build outputs (stale; not the handoff payload)
+
+On the build machine, the git-ignored root `linux-dist/` and `win-dist/` directories are retained **stale** generated outputs: their own metadata records source commit `a4b93d7c336f`, `dirty: true`, and 7 jars with no engine or spelling jar. They are not the current payload and were left unchanged. Use the source handoff and the build commands in section 2;
+for desktop installer evidence use `release-output/ci-smoke-80f5f2e/` (commit `80f5f2e`, build/install/self-check only). `HANDOFF.md` ("Cleanup closure and handoff checkpoint roles") records the completed repository cleanup and what was preserved.
