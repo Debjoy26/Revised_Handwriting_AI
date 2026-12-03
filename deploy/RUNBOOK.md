@@ -11,6 +11,33 @@ Hostnames, registry and image references below are placeholders (`ocr.example.in
 | **Private VPS staging** | NOT STARTED (needs approval, VPS facts, DNS, models on the host, a reviewed release digest) |
 | **Public production** | NOT APPROVED. Blocked by the go-live blockers in section 7 |
 
+### Hostinger private staging quickstart
+
+Use a **Linux x86-64 Hostinger VPS**, not shared hosting. A new VPS can use [Hostinger's Ubuntu Docker template](https://www.hostinger.com/support/8306612-how-to-use-the-docker-vps-template-at-hostinger/); do not reinstall an existing server to add Docker. Run `uname -m`, `docker info`, `docker compose version`, `python3 --version` (3.11+), `free -h`, and `df -h` on the VPS. Prefer SSH over pasting a single YAML into Docker Manager: this stack uses two Compose files plus host-mounted files. **No Auth0 tenant, Android callback, or key publisher is needed for this staging path.** Use authorized named testers and public/synthetic fixtures only.
+
+1. **Obtain reviewed images and files.** Build and smoke-test the API for `linux/amd64` from a reviewed clean checkout, publish to the approved private registry, and record its manifest digest and the Caddy digest (section 5). Put the matching checkout on the VPS, including `deploy/` and `models/checksums.sha256`. Keep API and proxy credentials outside the repository; authenticate to the registry on the VPS if required.
+2. **Provision models and a staging-only token.** Put `det.onnx`, `det.yml`, `rec.onnx`, and `rec.yml` from the verified download, plus the unchanged checkout manifest, in `/opt/nbai/models` (directory `0755`, files `0644`). Generate the token **once** on the VPS as shown below. Do not share it in chat, put its value in `.env.staging`, or ship it in the Android app.
+3. **Prepare network and config.** In the domain's DNS, [point the staging subdomain at the VPS](https://www.hostinger.com/support/4468886-how-to-manage-a-records-at-hostinger/). Ensure port 80 can serve the certificate challenge and port 443 is restricted to tester networks; allow SSH only from admin networks where practical. Do not open port 8080. Check for existing listeners on 80/443 before starting this stack. Copy `.env.staging.example` to `.env.staging` and fill in both digests, the staging hostname, and the certificate contact. The [Hostinger firewall guide](https://www.hostinger.com/support/4805502-how-to-set-up-a-firewall-at-vps/) covers hPanel rules.
+
+```sh
+# First-time token creation; refuses to overwrite an existing token.
+sudo install -d -m 0700 /opt/nbai/secrets
+sudo sh -c 'set -C; umask 0222; openssl rand -hex 32 > /opt/nbai/secrets/api_token'
+```
+
+From the checkout's `deploy/` directory on the VPS, use the same project name throughout. `sudo` below is for a root-owned token and system Docker; if you authenticated to the registry as root, run Compose with the same root Docker configuration.
+
+```sh
+sudo python3 scripts/hostinger_preflight.py
+dc() { sudo docker compose -p nbai-hostinger-staging -f compose.yaml -f compose.staging.yaml --env-file .env.staging "$@"; }
+# Only after preflight passes and DNS, firewall, registry and staging are approved:
+dc pull
+dc up -d --wait --wait-timeout 180
+dc ps
+```
+
+Preflight does not pull, start containers, or verify DNS/TLS. After startup, run the restricted HTTPS fixture checks from section 5: valid bearer token → `200` and expected text; no token → `401`; oversized request → `413`. Check that port `8080` is unreachable externally. For public traffic, use the separate JWT-only production pair **only** after all section 7 blockers are resolved.
+
 ## 1. What is in `deploy/`
 
 | File | Purpose |
@@ -23,6 +50,7 @@ Hostnames, registry and image references below are placeholders (`ocr.example.in
 | `caddy/Caddyfile`, `caddy/Caddyfile.local`, `caddy/common.caddy` | proxy configuration (public ACME TLS / local internal CA / shared routes and limits) |
 | `.env.example`, `.gitignore` | placeholders only; real `.env*` and `secrets/` are git-ignored |
 | `scripts/proxy-check.sh`, `compose-check.sh`, `compose-jwt-check.sh`, `prod-config-check.sh` | local verification (sections 11, 12, 12b-12d) |
+| `scripts/publish_jwks.py`, `systemd/nbai-jwks.{service,timer}` | host-side OIDC key publication and hourly refresh, not installed; see `ocr-api/AUTH.md` section 5 |
 
 Variable names are the ones the API really reads (`ocr-api/src/main/java/notebookai/api/ApiConfig.java`): port **8080**, models **`/models`** (`NBAI_MODELS`), token file **`/run/secrets/nbai_api_token`** (`NBAI_API_TOKEN_FILE`),
 native-library extraction in **`/tmp`** (`NBAI_SCRATCH_DIR=/tmp/nbai-scratch` for the unused spool), readiness `GET /health/ready`, shutdown grace **60 s** (`NBAI_SHUTDOWN_GRACE_MS=60000`). All OCR limits stay at their defaults and none is overridden here.
@@ -81,7 +109,7 @@ Host: Kali x86_64, 5 vCPU, 9.1 GB RAM, **11 other containers running**, load ~2.
 
 Do not open the service to the public mobile app until all of these exist **and are verified**; neither Compose nor TLS solves them:
 
-1. **Identity provider and token flow: validation IMPLEMENTED and locally verified; provider NOT selected.** `compose.prod.yaml` runs the API in `NBAI_AUTH_MODE=jwt` (signature RS256/ES256, issuer, audience, expiry, scope, caller = `iss`+`sub`), fail-closed, never accepting the staging token; keys come from ONE snapshot file `jwks.json` = `{keys, refreshed_at}` in a read-only directory, replaced atomically by a **trusted publisher** that is NOT built or deployed (the production publisher must fetch and validate the provider key set, then write the snapshot with `refreshed_at` = the time of that success; see `ocr-api/AUTH.md` section 5). The API detects changes by content digest, takes freshness only from `refreshed_at` (finite, default 7 days; expired => `503 auth_keys_stale`), and never renews freshness by re-reading, touching or restarting. Open: provider selection and client registration (Authorization Code + PKCE, public client), the real publisher/refresh job, real-device verification.
+1. **Identity provider and token flow: validation IMPLEMENTED and locally verified; provider NOT provisioned.** `compose.prod.yaml` runs the API in `NBAI_AUTH_MODE=jwt` (signature RS256/ES256, issuer, audience, expiry, scope, caller = `iss`+`sub`), fail-closed, never accepting the staging token. The host-side publisher and hourly timer are included, not installed. Follow `ocr-api/AUTH.md` section 5 to publish the initial snapshot and verify the timer before starting the JWT API. The API reads the snapshot from a read-only directory, detects changes by content digest, takes freshness only from `refreshed_at` (finite, default 7 days; expired => `503 auth_keys_stale`), and never renews freshness by re-reading, touching or restarting. Open: provider and public Android client registration (Authorization Code + PKCE), installing and verifying the refresh job on the VPS, and real-device verification.
 2. **Per-caller quotas: IMPLEMENTED and locally verified; values open.** `429 quota_exceeded` + `Retry-After` per authenticated caller, enforced before the body is read, separate from `503 busy`; in memory, single instance, reset on restart. Open: production numbers (the 30 per 60 s default is a placeholder), whether per-instance in-memory state is acceptable, distributed-abuse controls.
 3. **Hosted-model permission** (still NEEDS APPROVAL; permission request drafted) **and notices.** The xmpcore issue is resolved for the API image by removing it (parity-verified); see `RELEASE_READINESS.md` section 2. The desktop distribution is unchanged and out of scope.
 4. Capacity decision for concurrency (one slot today) from measurements on the real VPS; DDoS/abuse posture; log retention and privacy statement for uploaded images.

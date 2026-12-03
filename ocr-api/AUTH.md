@@ -1,7 +1,6 @@
 # Authentication, key distribution and quotas (design and implementation status)
 
-**Status:** the validation and quota code is implemented and tested locally against a **local test issuer** (`scripts/test-issuer.py`). **No identity provider has been selected or provisioned**;
-the proposal below needs approval. Nothing here talks to a real provider, and no production credential exists.
+**Status:** the API validation and quota code is tested against a **local test issuer** (`scripts/test-issuer.py`). A host-side OIDC key publisher and timer are included, but **no identity provider has been provisioned**, no production credential exists, and the timer has not been installed on the VPS.
 
 ## 1. Two modes, never mixed
 
@@ -31,6 +30,14 @@ Values to fix once a provider is approved (placeholders):
 | Scope (`NBAI_JWT_SCOPE`) | `ocr:recognize` (the app requests it; the provider grants it per user/client policy) |
 | Client registration | one **native/public** client for the Android app, redirect URI = the app's claimed HTTPS link or custom scheme, **PKCE required, no client secret** |
 | Token | JWT access token, `alg` RS256 or ES256, header `kid`, claims `iss aud exp sub scope`; `typ` absent, `JWT` or `at+jwt` |
+
+### Auth0 setup, if selected
+
+1. In the tenant dashboard, register **Notebook-AI OCR** under **Applications → APIs**. Use the intended API identifier (for example `https://ocr.example.com/v1/ocr`), **RS256**, and a token lifetime of at most 900 seconds. Add the `ocr:recognize` permission and restrict which clients/users can receive it. With RBAC, grant it to the intended users; the validator checks `scope` or `scp`, not the optional `permissions` claim.
+2. Register the Android app as **Native** (public, token endpoint auth method **None**) with its exact callback URI. Use Authorization Code with **S256 PKCE**. The client requests the registered API identifier as `audience` and `ocr:recognize` as a scope; send the API's **access token**, not the ID token. Enable rotating refresh tokens only if the client is ready to store them securely.
+3. Use the discovery document's exact `issuer` (including a trailing slash when present) for `NBAI_JWT_ISSUER`; set `NBAI_JWT_AUDIENCE` to the API identifier and `NBAI_JWT_SCOPE` to `ocr:recognize`. Before publishing the API, verify a real-device login against a restricted JWT environment: valid access token → 200 for the public fixture, ID token → 401, valid access token lacking the OCR scope → 403. Never copy access or refresh tokens into deployment config.
+
+References: [Auth0 API registration and signing algorithm](https://support.auth0.com/center/s/article/What-s-the-difference-between-RS256-and-HS256-JWT-signing-algorithms), [native PKCE flow](https://auth0.com/docs/get-started/authentication-and-authorization-flow/authorization-code-flow-with-pkce), and [signing key rotation](https://support.auth0.com/center/s/article/Tenant-Signing-Key-Rotation).
 
 ## 3. Mobile sign-in (specification)
 
@@ -65,7 +72,32 @@ The API container has **no outbound network** and keeps it: no discovery, no liv
 * `keys`: the provider's current public keys (RSA or EC, each with a `kid`; private parameters are ignored). `refreshed_at`: integer Unix seconds = **when the publisher last successfully obtained and validated the provider's key set**. Keys and freshness are published together as one consistent snapshot, so they can never disagree.
 * The file is replaced **atomically** (write a temp file in the same directory, then rename it over `jwks.json`). Maximum size 256 KiB.
 
-**What the production publisher must do (NOT built, NOT deployed; only a local test publisher, `scripts/test-issuer.py`, exists):** on a schedule (at least daily, and after a provider key-rotation announcement), fetch the provider's `jwks_uri` over TLS from the host, validate it (JSON, at least one RSA/EC key with a `kid`, plausible size), and **only on success** write the snapshot with `refreshed_at` = the current time, **even when the keys are unchanged** (that is what renews freshness). On failure it writes nothing; the API then keeps the last good snapshot until its freshness deadline. It must set `refreshed_at` from a trustworthy clock (the same host clock the API uses).
+**Host publisher (included, not deployed):** [`deploy/scripts/publish_jwks.py`](../deploy/scripts/publish_jwks.py) fetches the configured issuer's HTTPS discovery document, verifies the exact issuer, and fetches its published `jwks_uri` over HTTPS. It refuses redirects, oversized or ambiguous JSON, and invalid or duplicate supported signing keys. It publishes only the public parameters for usable `RS256` or `ES256` keys. It replaces the snapshot and renews `refreshed_at` only after successful validation, even when the keys have not changed. Fetch, validation, or replacement failure leaves the previous snapshot untouched. Only the host job needs egress; the API still does not have it.
+
+### Install the publisher on the approved Ubuntu VPS
+
+Use the supplied `systemd` service and hourly timer. From the repository root on the VPS:
+
+```sh
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin nbai-jwks
+sudo install -d -m 0755 /etc/nbai /opt/nbai/bin
+sudo install -d -o nbai-jwks -g nbai-jwks -m 0755 /opt/nbai/jwks
+sudo install -m 0644 deploy/scripts/publish_jwks.py /opt/nbai/bin/publish_jwks.py
+sudo install -m 0644 deploy/systemd/nbai-jwks.service deploy/systemd/nbai-jwks.timer /etc/systemd/system/
+sudoedit /etc/nbai/jwks-publisher.env
+```
+
+Put only `NBAI_JWT_ISSUER=<exact approved HTTPS issuer>` in that environment file, replacing the placeholder. Use the same issuer and `NBAI_JWKS_DIR=/opt/nbai/jwks` in the production Compose environment. The service account owns the key directory; neither the API container nor other users should be able to write it. The directory and snapshot are readable by the non-root API; they contain public keys, not secrets. Install the account once and run only one publisher for that directory.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl start nbai-jwks.service
+sudo journalctl -u nbai-jwks.service -n 20 --no-pager
+sudo systemctl enable --now nbai-jwks.timer
+systemctl list-timers nbai-jwks.timer
+```
+
+Confirm the first publication succeeded before starting the JWT API. Keep the VPS clock synchronized, monitor failed service runs and snapshot age, and run the service manually after the provider announces or publishes a rotation. Test the exact issuer and rotation behavior before public launch. Local publisher tests: `python -B -m unittest discover -s deploy/scripts -p test_publish_jwks.py`.
 
 **How the API treats the file (implemented; verified in `JwtAuthTest`, in containers and in real Compose):**
 
@@ -100,4 +132,4 @@ Consequences to decide before go-live: a restart resets every caller's quota; ru
 ## 7. Verification status
 
 Local only, against the local test issuer/publisher: 60 module tests (`JwtAuthTest` 15, `ProductionGuardTest` 3, `QuotaTest`, `ApiServerTest`), real containers (`scripts/jwt-smoke.sh`, 64 checks incl. same-mtime retirement through the read-only mount and `--network none`), production configuration (`deploy/scripts/prod-config-check.sh`, 23 checks), and real Docker Compose with the `compose.jwt.yaml` overlay (`deploy/scripts/compose-jwt-check.sh`, 26 checks).
-**Not verified:** any real identity provider, the real key publisher (not built), real token lifetimes and clock skew from a phone, refresh-token behavior, and quota values under real traffic.
+**Not verified:** the selected provider's real tokens, the publisher service and timer on the VPS, real token lifetimes and clock skew from a phone, refresh-token behavior, and quota values under real traffic.

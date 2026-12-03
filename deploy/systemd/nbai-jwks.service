@@ -1,0 +1,18 @@
+[Unit]
+Description=Refresh Notebook-AI OCR public signing keys
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=nbai-jwks
+Group=nbai-jwks
+EnvironmentFile=/etc/nbai/jwks-publisher.env
+Environment=NBAI_JWKS_DIR=/opt/nbai/jwks
+ExecStart=/usr/bin/python3 /opt/nbai/bin/publish_jwks.py
+TimeoutStartSec=60s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/nbai/jwks

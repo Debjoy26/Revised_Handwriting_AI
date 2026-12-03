@@ -1,7 +1,8 @@
-# Notebook-AI OCR stack: API + HTTPS reverse proxy. BASE file: it publishes NO host ports and names no image. Use it with exactly one override:
+# Notebook-AI OCR stack: API + HTTPS reverse proxy. This base file publishes NO host ports and names no API image.
 #   local verification:  docker compose -f compose.yaml -f compose.local.yaml <AUTH> --env-file .env.local ...
-#   VPS (staging/prod):  docker compose -f compose.yaml -f compose.prod.yaml  <AUTH> --env-file .env ...
-# plus exactly one AUTH overlay: -f compose.staging-token.yaml (shared dev token, named testers) or -f compose.jwt.yaml (OAuth2 JWT access tokens + quotas).
+#   private VPS staging: docker compose -f compose.yaml -f compose.staging.yaml --env-file .env ...
+#   VPS production:      docker compose -f compose.yaml -f compose.prod.yaml --env-file .env ...
+# For local verification only, add exactly one AUTH overlay: -f compose.staging-token.yaml or -f compose.jwt.yaml.
 # The base file mounts NO secret, so jwt mode never sees the staging token.
 # See RUNBOOK.md. Variable names below are the ones the API actually reads (ocr-api/.../ApiConfig.java); defaults are used for all OCR limits.
 name: notebook-ai
@@ -21,7 +22,12 @@ services:
     cpus: ${API_CPUS:-2}
     pids_limit: 256
     volumes:
-      - ${NBAI_MODELS_DIR:?set NBAI_MODELS_DIR to the verified models directory}:/models:ro
+      - type: bind
+        source: ${NBAI_MODELS_DIR:?set NBAI_MODELS_DIR to the verified models directory}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
     expose:
       - "8080"                              # documentation only: NOT published to the host
     networks: [backend]

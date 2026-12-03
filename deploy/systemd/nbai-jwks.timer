@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh Notebook-AI OCR signing keys hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

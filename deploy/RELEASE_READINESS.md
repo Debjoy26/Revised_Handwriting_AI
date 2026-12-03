@@ -65,6 +65,8 @@ Scans run on that set: no private keys, JWTs, cloud keys, personal paths or e-ma
 
 The Apache-2.0 text of the upstream **PaddleOCR code** repository (`third-party/PaddleOCR-LICENSE`, which has no NOTICE file) is context only and is **not** used as evidence for the model weights.
 
+The publisher's pinned [detector tree](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/tree/28fe5895c24fd108c19eb3e8479f4ab385fbfc62) and [recognizer tree](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/tree/b8f84f0b80c529de40b4fbb3544b84fa7233a513) still show the `apache-2.0` label and no separate license or notice file. The [Apache-2.0 text](https://www.apache.org/licenses/LICENSE-2.0) is the legal reference, not evidence that additional terms do or do not apply to these specific exports. Record the owner's or counsel's approval of the exact revisions and server-only scope, or attach the publisher's written confirmation, before changing the hosted-inference gate. Approval for serving OCR output does not clear redistribution of the files.
+
 | Use | Status | Reasoning |
 |---|---|---|
 | Private testing by named testers | **CLEARED WITH EVIDENCE** | the publisher explicitly declares Apache-2.0 for these exact repositories; use is permitted |
@@ -105,7 +107,7 @@ Verified inside the built image (`/opt/nbai-api/licenses/`): `THIRD-PARTY-NOTICE
 
 Implemented and verified locally (details and limits in `ocr-api/AUTH.md`): JWT access-token validation with Nimbus (signature, issuer, audience, expiry, scope, RS256/ES256 only), caller identity from `iss`+`sub`, fail-closed startup with no fallback to the staging token, JWKS as a local file with reload/rotation/stale behavior (no egress opened), per-caller sliding-window quota returning 429 + `Retry-After`, distinct from the engine's `503 busy`.
 Evidence (Phase 5B): 60 module tests; `jwt-smoke.sh` 64 PASS (including same-mtime key retirement, freshness and `--network none`); `prod-config-check.sh` 23 PASS; real Compose with `compose.jwt.yaml` 26 PASS; the staging-token path re-verified (43 container checks, 44 Compose checks).
-**Open (NEEDS APPROVAL):** the identity provider and client registration; the quota numbers (30 per 60 s is a placeholder); the operator job that fetches the provider's JWKS into the key directory; real-device token behavior. Neither Compose nor TLS solves these.
+The host-side OIDC key publisher and hourly timer are provided in `deploy/scripts/publish_jwks.py` and `deploy/systemd/`; they have not been configured or run on the VPS. **Open (NEEDS APPROVAL):** identity provider and Android client registration, verifying the real publisher schedule and token flow, quota numbers (30 per 60 s is a placeholder), and real-device behavior. Neither Compose nor TLS solves these.
 
 ## 4. Hostinger readiness
 
@@ -126,12 +128,12 @@ API container memory peak at a 2 GiB cap: 190 MiB idle, 630 MiB after 20 print s
 
 ### 4.3 Staging sizing test (to run on the real VPS after approval; define, do not run now)
 
-Goal: decide VPS size, API/proxy limits and quota values from measurement, with headroom. Setup: the exact release digest and model set, the staging Compose pair (`compose.prod.yaml` + the chosen auth overlay), TLS on, run from a separate machine over the real network path; the host otherwise idle except the normal stack. Record host facts first (CPU model, vCPU, RAM, swap, kernel, Docker, Compose).
+Goal: decide VPS size and API/proxy limits from measurement, with headroom. Setup: the exact release digest and model set, the private staging Compose pair (`compose.yaml` + `compose.staging.yaml`), TLS on, run from an authorized tester machine over the real network path; the host otherwise idle except the normal stack. Record host facts first (CPU model, vCPU, RAM, swap, kernel, Docker, Compose). Test caller quotas separately with `compose.yaml` + `compose.prod.yaml` in a restricted JWT environment after the real provider is ready; never add a staging or local auth overlay to production.
 
 1. **Inputs (public or synthetic only):** the committed print fixture (450,000 px); a generated 2,000,000-pixel image (the print fixture on a white 1600x1250 canvas, as in `measure.sh`); a mid-size 1,000,000-pixel image; a JPEG variant of each. Never private notebook images.
 2. **Warm-up and idle:** start fresh, wait 60 s, record API, proxy and host memory at idle.
 3. **Repeated near-limit scans:** >= 100 sequential 2 MP requests in one container lifetime plus >= 100 print requests; record per-request client latency (p50, p95, p99, max), API-side `ms`, and `memory.current`/`memory.peak` of API and proxy every 5 s (growth over time reveals leaks); host `MemAvailable` and swap use.
-4. **Controlled overload:** 2, 4, 8 and 16 concurrent clients (one caller, then several callers) for 5 minutes each: the share of `200`, `503 busy`, `429` and errors; latency percentiles of accepted requests; confirm the single slot (max concurrent engine calls = 1), that busy responses stay fast, memory stays flat, and no OOM kill occurs. Repeat with the quota at the candidate production value to confirm 429 behavior and Retry-After.
+4. **Controlled overload:** 2, 4, 8 and 16 concurrent clients for 5 minutes each: the share of `200`, `503 busy` and errors; latency percentiles of accepted requests; confirm the single slot (max concurrent engine calls = 1), that busy responses stay fast, memory stays flat, and no OOM kill occurs. Repeat with one caller and then several callers in the restricted JWT environment at the candidate production quota to confirm 429 behavior and Retry-After.
 5. **Recovery and restart:** stop with a request in flight, restart, readiness time, first-request latency after restart; verify the quota reset on restart is acceptable.
 6. **Headroom criteria (proposed; the team decides):** API `memory.peak` <= 70 percent of its limit; host `MemAvailable` >= 25 percent of RAM and no swap use during overload; no OOM kills; p95 accepted-request latency within the product's target; CPU saturation observed and a vCPU count chosen from it. Report the host, image digest, dimensions, repeat counts and the method for every number, and label them as that VPS only.
 7. Do not extrapolate to other hosts, ARM64 or Windows/WSL 2.
@@ -146,7 +148,7 @@ approve the source diff (section 1) -> commit the reviewed source -> build and t
 
 ## Appendix A: draft permission request (to the model publisher; not sent)
 
-> **To:** PaddlePaddle / PaddleOCR maintainers (Hugging Face organization `PaddlePaddle`)
+> **To:** PaddlePaddle / PaddleOCR maintainers, `paddleocr@baidu.com` (listed in their [project metadata](https://github.com/PaddlePaddle/PaddleOCR/blob/main/pyproject.toml))
 > **Subject:** Confirmation of license terms for PP-OCRv6_small ONNX models (hosted inference use)
 >
 > We plan to run `PaddlePaddle/PP-OCRv6_small_det_onnx` (commit `28fe5895c24fd108c19eb3e8479f4ab385fbfc62`) and `PaddlePaddle/PP-OCRv6_small_rec_onnx` (commit `b8f84f0b80c529de40b4fbb3544b84fa7233a513`) unmodified, as a server-side OCR service for a mobile notes application used by external users. The model files are not distributed to users or bundled in the app.
