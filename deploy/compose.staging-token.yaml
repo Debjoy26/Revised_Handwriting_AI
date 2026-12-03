@@ -1,0 +1,10 @@
+# STAGING-TOKEN authentication overlay for LOCAL verification: use with compose.local.yaml. (Private VPS staging uses compose.staging.yaml; never combine this
+# file with compose.prod.yaml: the API then refuses to start.) The token is a FILE mounted as a Compose secret at /run/secrets/nbai_api_token (the API's default
+# NBAI_API_TOKEN_FILE); NBAI_AUTH_MODE keeps its default 'staging-token'. See RUNBOOK section 6 for issuance, distribution, rotation and revocation.
+services:
+  api:
+    secrets:
+      - nbai_api_token
+secrets:
+  nbai_api_token:
+    file: ${NBAI_TOKEN_FILE:?set NBAI_TOKEN_FILE to the token file (mode 0444 inside a 0700 directory, or owned by uid 10001)}

@@ -1,0 +1,26 @@
+# Allowlist build context for container-proof/Dockerfile: everything is excluded unless re-included below.
+# Nothing else (Git metadata, models, samples, private evaluation data, projects, release/dist outputs, installers, local config) reaches the builder.
+*
+!gradlew
+!gradle/wrapper/
+!engine/
+engine/build/
+engine/.gradle/
+engine/src/test/
+!container-proof/
+container-proof/build/
+container-proof/.gradle/
+container-proof/Dockerfile
+container-proof/README.md
+!src/main/java/notebookai/ocr/DesktopImageIO.java
+# Phase 2 (ocr-api/Dockerfile): the API sources only (no tests, docs, scripts or build output).
+!ocr-api/
+ocr-api/build/
+ocr-api/.gradle/
+ocr-api/Dockerfile
+ocr-api/README.md
+ocr-api/AUTH.md
+ocr-api/api.md
+ocr-api/openapi.yaml
+ocr-api/scripts/
+ocr-api/src/test/

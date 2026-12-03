@@ -1,0 +1,183 @@
+openapi: 3.0.3
+info:
+  title: Notebook-AI OCR API
+  version: 1.0.0-dev
+  description: |
+    Private development/staging API around the Notebook-AI OCR engine. It accepts ONE page image and returns the engine's **exact raw text**.
+    The mobile app owns the editable transcript, spelling suggestions and storage; this service keeps no uploads, transcripts or user data.
+
+    **Status: not deployed. Two authentication modes exist (see AUTH.md):** `staging-token` (one shared development credential for named private testers) and `jwt`
+    (OAuth2 JWT access tokens validated against a local JWKS file; the production design, pending approval of an identity provider). Plain HTTP on loopback is for
+    local testing only; TLS is terminated by the reverse proxy.
+
+    Request handling order (each step is cheaper than the next): bearer credential (401/403/503 `auth_keys_stale`) -> readiness (503) -> **per-caller quota (429)** ->
+    media type (415) -> declared Content-Length (413) -> the single inference slot (503 `busy`) -> bounded read of the body and multipart parsing (400/408/413) ->
+    part rules (400) -> encoded-image inspection: format, dimensions, pixels (415/413/400) -> decode and recognition (400/500/503).
+    Rejected inputs never reach the engine. Error responses to uploads close the connection.
+
+    **Per-caller quota (429)** is separate from engine admission: when enabled (default in `jwt` mode; off by default in `staging-token` mode) each authenticated caller may make a configured number of POST /v1/ocr attempts per sliding window;
+    exhaustion answers `429 quota_exceeded` with `Retry-After` before the body is read. The quota is in memory, single-instance and reset on restart. A busy engine is still `503 busy`, never 429.
+
+    Defaults (configurable, see README): image file 5 MiB, request body 6 MiB, 2,000,000 decoded pixels, 4096 px per side, one inference at a time
+    with no waiting queue, 20 s request-body read deadline, 30 s inference response deadline. These are development defaults, not a sizing guarantee.
+servers:
+  - url: http://127.0.0.1:18080
+    description: "local container published on loopback only"
+security:
+  - bearerAuth: []
+paths:
+  /v1/ocr:
+    post:
+      operationId: recognizePage
+      summary: Recognize one page image
+      description: |
+        Send `multipart/form-data` with exactly one file part named `image` (JPEG or PNG). The real format is verified from the content, not the
+        file name or the declared part type. EXIF orientation is applied by the engine's image adapter; no pre-shrinking is done.
+        `rawText` is the engine output unmodified (line endings, whitespace and Unicode preserved). `outcome` is `no_text` exactly when `rawText` is the
+        empty string; the output is never trimmed or normalized to decide that.
+        If the caller disconnects or the response deadline passes while the engine is running, the native call is NOT cancelled: it finishes, and the
+        slot stays occupied (new requests get `busy`) until it returns.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              additionalProperties: false
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: "JPEG or PNG, at most 5 MiB, at most 2,000,000 pixels and 4096 px per side."
+            encoding:
+              image:
+                contentType: image/jpeg, image/png
+      responses:
+        '200':
+          description: "Recognition finished (text found or not)."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OcrResponse' }
+              examples:
+                recognized:
+                  value: { requestId: req_3f2a9c1e5b7d4e0f8a6b2c4d6e8f0a1b, outcome: recognized, rawText: "Hello world 123\nPack my box 456" }
+                no_text:
+                  value: { requestId: req_9b1d7e3f5a2c4d6e8f0a1b3c5d7e9f20, outcome: no_text, rawText: "" }
+        '400':
+          description: >-
+            Missing `image`, malformed multipart, duplicate or unexpected parts (`invalid_parts`), empty part (`empty_image`),
+            or a JPEG/PNG whose content cannot be read (`image_unreadable`).
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401':
+          description: 'Missing or invalid bearer credential (in jwt mode: bad signature, issuer, audience, expiry, algorithm, kid, or an ID token). Carries a Bearer challenge header (realm notebook-ai, plus error=invalid_token when a credential was sent). The response never says why a token was rejected.'
+          headers:
+            WWW-Authenticate: { schema: { type: string } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '403':
+          description: "jwt mode: the token is valid but does not grant the required scope (`insufficient_scope`). Carries a Bearer challenge with error=insufficient_scope and the scope."
+          headers:
+            WWW-Authenticate: { schema: { type: string } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '405':
+          description: "Method other than POST (`method_not_allowed`)."
+          headers:
+            Allow: { schema: { type: string } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '408':
+          description: "The upload was too slow and the read deadline expired (`request_timeout`). The server usually just drops the connection; the status is logged."
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '413':
+          description: >-
+            `request_too_large` (declared or actual body over the limit, enforced while reading even without Content-Length),
+            `file_too_large`, `image_dimensions_exceeded` (width or height), `image_pixels_exceeded` (decoded pixel budget; checked from the header before any decode).
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '415':
+          description: "Request is not multipart/form-data (`unsupported_media_type`) or the image is not JPEG/PNG by content (`unsupported_image_format`)."
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429':
+          description: "Per-caller quota exhausted (`quota_exceeded`). `Retry-After` is the number of seconds until the oldest counted request leaves the window. Not an engine-busy signal: the body is never read and the engine is never touched. Wait the indicated time; do not retry in a loop."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '500':
+          description: "Unexpected failure (`internal_error`, `recognition_failed`). Sanitized: no stack trace, no native message."
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '503':
+          description: >-
+            Distinct codes: `busy` (inference slot occupied; safe to retry after `Retry-After`), `not_ready` (models still loading),
+            `models_unavailable` (models missing or altered; OCR stays unavailable until restart with valid models), `shutting_down`,
+            `inference_timeout` (the response deadline passed; the engine call continues and the slot stays occupied until it returns),
+            `auth_keys_stale` (jwt mode: the key snapshot's `refreshed_at` is older than the freshness limit; a server-side key-availability problem fixed by the operator publishing a fresh snapshot; clients must not refresh the user's token or retry in a loop).
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /health/live:
+    get:
+      operationId: live
+      summary: Liveness (the HTTP process is up; never runs OCR)
+      security: []
+      responses:
+        '200':
+          description: "Alive."
+          content: { application/json: { schema: { $ref: '#/components/schemas/Health' }, example: { status: alive } } }
+  /health/ready:
+    get:
+      operationId: ready
+      summary: Readiness (verified models loaded and the engine session open)
+      description: "An occupied inference slot does not make the service unready. Responses contain no paths, credentials or traces."
+      security: []
+      responses:
+        '200':
+          description: "Ready."
+          content: { application/json: { schema: { $ref: '#/components/schemas/Health' }, example: { status: ready } } }
+        '503':
+          description: "Not ready (`initializing`, `models_unavailable` after a failed load, or `shutting_down`)."
+          content: { application/json: { schema: { $ref: '#/components/schemas/Health' }, example: { status: not_ready, reason: initializing } } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT (jwt mode) or opaque shared token (staging-token mode)
+      description: |
+        staging-token mode: one development token read from a runtime-mounted file.
+        jwt mode: an OAuth2 JWT ACCESS token (not an ID token) obtained by the mobile app with Authorization Code + PKCE: RS256 or ES256, header kid,
+        claims iss (exact), aud (this API), exp, sub, and the scope `ocr:recognize` (`scope` string or `scp`). Caller identity is iss + sub.
+        The credential is never accepted in a URL and never returned or logged.
+  schemas:
+    OcrResponse:
+      type: object
+      required: [requestId, outcome, rawText]
+      additionalProperties: false
+      properties:
+        requestId: { type: string, description: Server-generated identifier, also sent as the X-Request-Id header. }
+        outcome: { type: string, enum: [recognized, no_text] }
+        rawText: { type: string, description: Exact engine output. Empty string when outcome is no_text. }
+    Error:
+      type: object
+      required: [requestId, error]
+      additionalProperties: false
+      properties:
+        requestId: { type: string }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [unauthorized, method_not_allowed, invalid_parts, empty_image, malformed_multipart, image_unreadable, request_timeout,
+                     request_too_large, file_too_large, image_dimensions_exceeded, image_pixels_exceeded, unsupported_media_type,
+                     unsupported_image_format, busy, not_ready, models_unavailable, shutting_down, inference_timeout, internal_error,
+                     recognition_failed, not_found, bad_request, uri_too_long, request_headers_too_large, http_error,
+                     insufficient_scope, quota_exceeded, auth_keys_stale]
+            message: { type: string, description: Generic text; never contains client data. }
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [alive, ready, not_ready] }
+        reason: { type: string, enum: [initializing, models_unavailable, shutting_down] }
+x-copyable-request: |
+  # token: the value in the file you mounted at /run/secrets/nbai_api_token (never paste a real token into scripts or docs)
+  curl -sS -H "Authorization: Bearer $NBAI_TOKEN" -F "image=@src/test/resources/fixtures/print-900x500.png" http://127.0.0.1:18080/v1/ocr

@@ -1,0 +1,55 @@
+Notebook-AI OCR API: third-party notices for the API container image
+=====================================================================
+This file ships in the image at /opt/nbai-api/licenses/THIRD-PARTY-NOTICES.txt, next to the license texts it refers to.
+It covers the jars in /opt/nbai-api/lib. The reviewed evidence behind it is in deploy/RELEASE_READINESS.md (section 2).
+Jar SHA-256 values are those of the artifacts resolved by the build on 2026-12-03 (Maven Central coordinates in the first column).
+
+NOT part of this image: the OCR models (mounted read-only at /models at run time; see "Models" below) and the Caddy proxy (a separate image).
+REMOVED from the API image in this release: com.drewnoakes:metadata-extractor 2.19.0 and com.adobe.xmp:xmpcore 6.1.11 (the API now reads the EXIF
+Orientation tag itself; see deploy/RELEASE_READINESS.md section 2.2 for why).
+
+1. Notebook-AI engine and API (notebookai-engine, notebook-ai-ocr-api)
+   Copyright (c) 2026, Nilotpal Guha. BSD 3-Clause License: licenses/BSD-3-Clause-notebook-ai.txt
+
+2. ONNX Runtime 1.22.0  (com.microsoft.onnxruntime:onnxruntime; Java API and native libraries)
+   jar sha256 41bb3b51b6a2e489cd39f538d5a1c74e4333845ab1ccad63e752b6f19ebeee45
+   Copyright (c) Microsoft Corporation. MIT License: licenses/MIT-onnxruntime-Microsoft.txt
+   Third-party components of ONNX Runtime: licenses/onnxruntime-ThirdPartyNotices.txt (taken unmodified from the jar's ThirdPartyNotices.txt).
+   The jar is used unmodified here (it carries the native libraries for several desktop platforms).
+
+3. Eclipse Jetty 12.0.16  (org.eclipse.jetty:jetty-server, jetty-http, jetty-io, jetty-util, jetty-security, jetty-session; org.eclipse.jetty.ee10:jetty-ee10-servlet)
+   jar sha256: jetty-server 9e3f17ca732154ee2c67cc2bc340f322b29335f74d65f7cc0104c2e9cdc6640e; jetty-http b0751b3dd9a8abc79ba0c5061613843dba1d2ce231057f53ad3d038ca888dfb0;
+   jetty-io c8dfd2d88d34be5461417f2256be0cc868865c45815f7ee0e409ddd872f0e84f; jetty-util a03d43c194993ebb4d51fbfe7fe29134d7863b28708380eeedd11797c83543cf;
+   jetty-security 7a6d5b2d0edb1b5012b5510a80411c7fb4b9844b3879938d3b6e9ace3b9b6876; jetty-session 5d7dfd24c94472c368441488791412a31ea476ad4f1d9286b4f5802c5d85514b;
+   jetty-ee10-servlet 18a6c41074061a0ff440d618b43e7ab328e81226ec21c4d6a4d53b90b2c94a55
+   Licensed under EITHER the Eclipse Public License 2.0 OR the Apache License 2.0 (project NOTICE: licenses/NOTICE-jetty-12.0.16.txt). Used here under the
+   Apache License, Version 2.0: licenses/Apache-2.0.txt (EPL-2.0 text for reference: licenses/EPL-2.0.txt). Eclipse Jetty is a trademark of the Eclipse Foundation.
+
+4. Jakarta Servlet API 6.0.0  (jakarta.servlet:jakarta.servlet-api)
+   jar sha256 c034eb1afb158987dbb53a5fea0cadf611c8dae8daadd59c44d9d5ab70129cef
+   Copyright (c) Eclipse Foundation and contributors. Licensed under the Eclipse Public License 2.0 OR GNU GPL 2 with Classpath Exception
+   (licenses/LICENSE-jakarta-servlet-api-6.0.0.md). Used here under the Eclipse Public License 2.0: licenses/EPL-2.0.txt. Source: https://github.com/jakartaee/servlet
+
+5. Jackson Core 2.18.2  (com.fasterxml.jackson.core:jackson-core)
+   jar sha256 d8054ae7c0d1c2d2f55d28e46026ebe5892881f3fab5f439233184381c3b4a1f
+   Copyright 2007-, Tatu Saloranta. Apache License 2.0: licenses/Apache-2.0.txt; project notice: licenses/NOTICE-jackson-core.txt
+
+6. Nimbus JOSE + JWT 9.47  (com.nimbusds:nimbus-jose-jwt)
+   jar sha256 8f5b5843c44753fb04441c798e1778e275dae9347f57ea11e67cf0fb1ad9fd35
+   Copyright Connect2id Ltd. Apache License 2.0 (declared in the POM, https://www.apache.org/licenses/LICENSE-2.0.txt): licenses/Apache-2.0.txt.
+   The jar bundles (shaded under com.nimbusds.jose.shaded) Google Gson 2.11.0 (Copyright 2008 Google Inc., Apache License 2.0) and
+   jcip-annotations 1.0-1 (com.github.stephenc.jcip, Apache License 2.0): licenses/Apache-2.0.txt.
+
+7. SLF4J 2.0.16  (org.slf4j:slf4j-api and slf4j-nop)
+   jar sha256 slf4j-api a12578dde1ba00bd9b816d388a0b879928d00bab3c83c240f7013bf4196c579a; slf4j-nop deca6c04ed35515a0a911fa44c0e836bee92c0c59d2e8fa9bab8ffbc464a9ba7
+   Copyright (c) 2004-2022 QOS.ch Sarl (Switzerland). MIT License: licenses/MIT-slf4j-QOS.ch.txt
+
+8. Base image: Eclipse Temurin 21 JRE (OpenJDK, GPL-2.0 with Classpath Exception; legal files under /opt/java/openjdk/legal) on Ubuntu 24.04 (per-package
+   copyright files under /usr/share/doc).
+
+Models (NOT in this image)
+--------------------------
+The detector and recognizer ONNX models are mounted at run time. PaddlePaddle PP-OCRv6_small det/rec ONNX models: publisher PaddlePaddle; the model cards at the
+pinned commits declare "license: apache-2.0" and contain no LICENSE or NOTICE file. If model files are ever redistributed (for example inside an image or an
+APK), the Apache License 2.0 text (licenses/Apache-2.0.txt) and the PaddlePaddle attribution must accompany them. Hosted-use permission is tracked in
+deploy/RELEASE_READINESS.md section 2.1; this notice file is not a grant of any rights.

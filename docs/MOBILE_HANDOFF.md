@@ -1,6 +1,9 @@
 # Mobile developer handoff checklist
 
-Scope frozen: no new features, **automatic spelling replacement is NOT implemented**, no new backend. Statuses: **Android = build-verified, runtime-PENDING** (nothing has run on an Android device
+> **Plan update (supersedes the on-device assumption below).** The mobile app now **uploads the selected page image to a hosted OCR API** (HTTPS) and needs connectivity for OCR; the server returns the exact Raw OCR text and the app owns the editable review.
+> The API contract is `ocr-api/openapi.yaml` (summary: `ocr-api/api.md`); deployment preparation is `deploy/RUNBOOK.md` (private, not deployed). The mobile app keeps the editable reviewed text separate from the Raw OCR it receives. The Android on-device material in this document is kept as **historical engine-portability evidence**, not as the current deployment plan.
+
+Scope of the Android material in this document (frozen at its date): no new features, **automatic spelling replacement is NOT implemented**; the hosted OCR API (`ocr-api/`) was added **afterwards** as the current plan and is described in the note above. Statuses of the Android proof: **Android = build-verified, runtime-PENDING** (nothing has run on an Android device
 or emulator). iOS is a separate integration path (reuse the pipeline specification and models; the Java engine is not an iOS target).
 
 **Checkpoint roles.** Last code commit and the only installer-smoke evidence: `80f5f2ea06d48652aa5d14c342b7f4ebe7fde75b`. Previous handoff documentation checkpoint: `685629cb09201a09c827ff80c541e27bd938e092`. Later closure commits are **documentation-only**: they produced no new binaries and nothing was built or tested at them.

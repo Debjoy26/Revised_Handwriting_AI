@@ -1,0 +1,5 @@
+// OCR API (Phase 2 of the hosted-OCR plan): a separate Gradle build (like container-proof/ and android-proof/), so the desktop build never sees it.
+// It uses the portable engine from ../engine exactly as any consumer would and compiles the unmodified desktop image adapter without JavaFX.
+rootProject.name = 'notebook-ai-ocr-api'
+include ':engine'
+project(':engine').projectDir = file('../engine')

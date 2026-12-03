@@ -1,0 +1,79 @@
+# Notebook-AI OCR stack: API + HTTPS reverse proxy. BASE file: it publishes NO host ports and names no image. Use it with exactly one override:
+#   local verification:  docker compose -f compose.yaml -f compose.local.yaml <AUTH> --env-file .env.local ...
+#   VPS (staging/prod):  docker compose -f compose.yaml -f compose.prod.yaml  <AUTH> --env-file .env ...
+# plus exactly one AUTH overlay: -f compose.staging-token.yaml (shared dev token, named testers) or -f compose.jwt.yaml (OAuth2 JWT access tokens + quotas).
+# The base file mounts NO secret, so jwt mode never sees the staging token.
+# See RUNBOOK.md. Variable names below are the ones the API actually reads (ocr-api/.../ApiConfig.java); defaults are used for all OCR limits.
+name: notebook-ai
+
+services:
+  api:
+    # image: set by the override (registry digest in prod, local build tag locally)
+    user: "10001:10001"                     # the image's non-root user
+    read_only: true
+    tmpfs:
+      # ONNX Runtime extracts and loads its native library from here: this is the ONLY writable and executable area. Bounded, no suid/dev.
+      - /tmp:rw,exec,nosuid,nodev,size=256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${API_MEM_LIMIT:-2g}         # a TEST configuration, not a VPS recommendation (see RUNBOOK sizing)
+    memswap_limit: ${API_MEM_LIMIT:-2g}     # no swap
+    cpus: ${API_CPUS:-2}
+    pids_limit: 256
+    volumes:
+      - ${NBAI_MODELS_DIR:?set NBAI_MODELS_DIR to the verified models directory}:/models:ro
+    expose:
+      - "8080"                              # documentation only: NOT published to the host
+    networks: [backend]
+    healthcheck:
+      # Readiness (verified models loaded, engine open), using bash (present in the image). curl would also work.
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    stop_grace_period: 70s                  # API shutdown grace is 60 s (NBAI_SHUTDOWN_GRACE_MS=60000) + margin
+    restart: unless-stopped                 # restarts on EXIT only; an unhealthy-but-running API is NOT restarted automatically (see RUNBOOK)
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  proxy:
+    image: ${PROXY_IMAGE:-caddy:2.11.9-alpine}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+    # root inside the container, but with every capability dropped except binding ports below 1024; certificates live in the named volume below.
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${PROXY_MEM_LIMIT:-256m}
+    pids_limit: 128
+    environment:
+      NBAI_DOMAIN: ${NBAI_DOMAIN:-localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy_data:/data                    # certificates and ACME account: the proxy's only writable volume
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy          # the proxy does not start while the API is unready (e.g. models missing or altered)
+    networks: [backend, edge]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  backend:
+    internal: true                          # API <-> proxy only; the API has no route to or from the outside
+  edge: {}
+
+volumes:
+  caddy_data:
+  caddy_config:

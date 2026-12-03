@@ -1,0 +1,6 @@
+# Never commit real deployment settings or secrets.
+.env
+.env.*
+!.env.example
+secrets/
+*.token

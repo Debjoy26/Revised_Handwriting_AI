@@ -1,0 +1,31 @@
+# PRODUCTION (supported invocation: THIS FILE WITH compose.yaml ONLY):
+#   docker compose -f compose.yaml -f compose.prod.yaml --env-file .env up -d
+# Self-contained and JWT-only: it sets NBAI_AUTH_MODE=jwt, requires the identity-provider settings and the read-only key-snapshot directory, mounts NO secret, and
+# marks the container NBAI_PRODUCTION=1. Structural guard: the API REFUSES TO START (exit 2) if NBAI_PRODUCTION=1 is combined with a non-jwt mode (e.g. a staging-mode
+# override), with a mounted staging token file (e.g. adding compose.staging-token.yaml), or with the staging marker (adding compose.staging.yaml, in any order).
+# Public 80/443 and an ACME certificate for NBAI_DOMAIN need DNS + firewall first (RUNBOOK). The image must be a registry digest of a reviewed release.
+services:
+  api:
+    image: ${OCR_API_IMAGE:?set OCR_API_IMAGE=<registry>/<repository>@sha256:<manifest-digest>}
+    environment:
+      NBAI_PRODUCTION: "1"
+      NBAI_AUTH_MODE: jwt
+      NBAI_JWT_ISSUER: ${NBAI_JWT_ISSUER:?set NBAI_JWT_ISSUER to the identity provider's issuer URL}
+      NBAI_JWT_AUDIENCE: ${NBAI_JWT_AUDIENCE:?set NBAI_JWT_AUDIENCE to this API's audience identifier}
+      NBAI_JWT_SCOPE: ${NBAI_JWT_SCOPE:-ocr:recognize}
+      NBAI_JWKS_RELOAD_SECONDS: ${NBAI_JWKS_RELOAD_SECONDS:-30}
+      NBAI_JWKS_MAX_AGE_SECONDS: ${NBAI_JWKS_MAX_AGE_SECONDS:-604800}        # finite; the API exits 2 if this is 0
+      NBAI_JWKS_FUTURE_SKEW_SECONDS: ${NBAI_JWKS_FUTURE_SKEW_SECONDS:-300}
+      NBAI_QUOTA_REQUESTS: ${NBAI_QUOTA_REQUESTS:-30}                        # placeholder values, not a capacity decision
+      NBAI_QUOTA_WINDOW_SECONDS: ${NBAI_QUOTA_WINDOW_SECONDS:-60}
+    volumes:
+      # the DIRECTORY holding jwks.json (one snapshot file replaced atomically by the trusted publisher); read-only
+      - ${NBAI_JWKS_DIR:?set NBAI_JWKS_DIR to the host directory that holds jwks.json}:/etc/nbai/jwks:ro
+  proxy:
+    environment:
+      NBAI_DOMAIN: ${NBAI_DOMAIN:?set NBAI_DOMAIN to the confirmed hostname}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL to the certificate contact address}
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    ports:
+      - "80:80"
+      - "443:443"

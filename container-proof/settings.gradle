@@ -1,0 +1,6 @@
+// CONTAINER PROOF HARNESS (Phase 1 of the hosted-OCR plan): a separate Gradle build, like android-proof/, so the desktop build never sees it.
+// It depends on the portable engine from ../engine exactly as any consumer would, and compiles the unmodified desktop image adapter
+// (src/main/java/notebookai/ocr/DesktopImageIO.java) without the JavaFX application around it.
+rootProject.name = 'notebook-ai-container-proof'
+include ':engine'
+project(':engine').projectDir = file('../engine')

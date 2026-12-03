@@ -25,3 +25,23 @@ exports-local/
 linux-dist/
 win-dist/
 release-output/
+
+# Local agent tooling (not part of the project).
+.agents/
+skills-lock.json
+
+# Secrets and local deployment settings: never commit them. Placeholders live in deploy/.env.example.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+secrets/
+
+# Editor and OS noise.
+.idea/
+.vscode/
+*.swp
+.DS_Store

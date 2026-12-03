@@ -1,0 +1,33 @@
+# LOCAL verification only: HTTPS for "localhost" signed by Caddy's own internal CA (NOT a public certificate; it validates nothing about DNS or ACME issuance).
+# Listens on 8443 inside the container; compose.local.yaml publishes it on 127.0.0.1 only.
+{
+	admin off
+	skip_install_trust
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 60s
+		}
+	}
+	log {
+		output stderr
+		level WARN
+		format filter {
+			wrap console
+			fields {
+				request>headers delete
+				request>uri replace REDACTED
+			}
+		}
+	}
+}
+
+import common.caddy
+
+https://localhost:8443 {
+	tls internal
+	import ocr_site
+}

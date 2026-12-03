@@ -1,0 +1,44 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+group = 'ai.notebookai'
+version = '0.1.0'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// The adapter source is REUSED, not copied into this directory: the single file is staged into build/ at build time.
+def adapterSrc = layout.buildDirectory.dir('generated/adapter')
+tasks.register('stageAdapter', Copy) {
+    from(rootProject.file('../src/main/java')) {
+        include 'notebookai/ocr/DesktopImageIO.java'
+    }
+    into adapterSrc
+}
+sourceSets.main.java.srcDir adapterSrc
+tasks.named('compileJava') { dependsOn 'stageAdapter' }
+
+dependencies {
+    implementation project(':engine')
+    // The engine compiles against the ONNX Runtime Java API only; this host supplies the desktop-JVM native runtime (same version as the desktop app).
+    implementation 'com.microsoft.onnxruntime:onnxruntime:1.22.0'
+    // Used by DesktopImageIO for the EXIF orientation tag.
+    implementation 'com.drewnoakes:metadata-extractor:2.19.0'
+}
+
+application {
+    mainClass = 'notebookai.containerproof.ContainerProof'
+}

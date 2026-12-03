@@ -1,0 +1,28 @@
+# Shared site body (imported by Caddyfile and Caddyfile.local). Only POST /v1/ocr is proxied; everything else, including /health/*, is NOT exposed.
+# Proxy-generated errors (413 from the body limit, 404, 502/504) are Caddy's own plain responses, NOT the API's JSON error envelope.
+(ocr_site) {
+	header -Server
+	header X-Content-Type-Options nosniff
+
+	# Same 6 MiB ceiling as the API's total multipart limit (NBAI_MAX_BODY_BYTES = 6291456). The API still owns image-byte, dimension and pixel limits.
+	request_body {
+		max_size 6MiB
+	}
+
+	handle /v1/ocr {
+		reverse_proxy api:8080 {
+			# NEVER retry an OCR POST: a retry could start a second native inference. (Only one upstream exists, so no failover either.)
+			lb_try_duration 0
+			transport http {
+				dial_timeout 3s
+				# Longer than the API's own inference deadline (30 s), so the API's JSON 503 inference_timeout arrives instead of a proxy 502/504.
+				# A proxy or client timeout never cancels native work: the API keeps its slot until the engine call returns.
+				response_header_timeout 45s
+			}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

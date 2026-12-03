@@ -1,5 +1,9 @@
 # Handoff (Phase 1 — working image → text OCR, 2026-11-21)
 
+> **Current plan (Phase 5B note).** The mobile app **uploads the user-selected image to a hosted OCR API** (it needs connectivity for OCR), receives the **exact Raw OCR text**, and keeps the editable reviewed text separate from it.
+> The hosted API wraps this engine on a Linux server (`ocr-api/`, contract `ocr-api/openapi.yaml`; deployment preparation `deploy/RUNBOOK.md`; **not deployed**, hosted-model permission and production authentication still open).
+> The Phase 1 and Android/desktop sections below are **historical evidence** recorded at their dates; where they describe on-device Android OCR (for example "Engine portability"), that is portability evidence, **not the current plan**.
+
 ## Implemented
 - Full pipeline in `ocr/`: EXIF-aware decode → DetResizeForTest(736/min)
   + ImageNet normalize + CHW → detector inference → DB quad postprocess

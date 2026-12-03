@@ -1,0 +1,23 @@
+# PRIVATE VPS STAGING for named testers (supported invocation: THIS FILE WITH compose.yaml ONLY):
+#   docker compose -f compose.yaml -f compose.staging.yaml --env-file .env up -d
+# Public 80/443 with ACME TLS, the shared staging bearer token mounted as a Compose secret, marker NBAI_STAGING=1. Never for the public mobile app. Combining this file
+# with compose.prod.yaml (either order) leaves both markers set and the API refuses to start. See RUNBOOK section 6 for token issuance, distribution, rotation, revocation.
+services:
+  api:
+    image: ${OCR_API_IMAGE:?set OCR_API_IMAGE=<registry>/<repository>@sha256:<manifest-digest>}
+    environment:
+      NBAI_STAGING: "1"
+      NBAI_AUTH_MODE: staging-token
+    secrets:
+      - nbai_api_token
+  proxy:
+    environment:
+      NBAI_DOMAIN: ${NBAI_DOMAIN:?set NBAI_DOMAIN to the confirmed hostname}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL to the certificate contact address}
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    ports:
+      - "80:80"
+      - "443:443"
+secrets:
+  nbai_api_token:
+    file: ${NBAI_TOKEN_FILE:?set NBAI_TOKEN_FILE to the token file (mode 0444 inside a 0700 directory, or owned by uid 10001)}

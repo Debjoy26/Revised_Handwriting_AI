@@ -1,0 +1,34 @@
+# PRODUCTION / STAGING-ON-VPS proxy. Needs DNS for {$NBAI_DOMAIN} pointing at the VPS and ports 80/443 reachable (ACME HTTP-01 + HTTPS).
+# Not used by local verification (see Caddyfile.local). Variables come from the Compose environment (.env): NBAI_DOMAIN, ACME_EMAIL.
+{
+	email {$ACME_EMAIL}
+	admin off
+	servers {
+		protocols h1 h2
+		timeouts {
+			# Longer than the API's own deadlines (read 20 s), so the API cuts a stalled upload first.
+			read_header 10s
+			read_body 30s
+			idle 60s
+		}
+	}
+	# Runtime/error logs only; there is NO access log. Request headers (Authorization, cookies...) and the full URI (query strings) are removed from log entries.
+	log {
+		output stderr
+		level WARN
+		format filter {
+			wrap console
+			fields {
+				request>headers delete
+				request>uri replace REDACTED
+			}
+		}
+	}
+}
+
+import common.caddy
+
+{$NBAI_DOMAIN} {
+	import ocr_site
+	header Strict-Transport-Security "max-age=31536000"
+}

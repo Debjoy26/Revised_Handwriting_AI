@@ -1,0 +1,15 @@
+# LOCAL override: builds the API from the current checkout (a dirty tree is recorded, not reproducible), serves HTTPS on 127.0.0.1 only with Caddy's
+# internal CA. Public listeners are NOT configured here.
+services:
+  api:
+    image: notebook-ai-ocr-api:local
+    build:
+      context: ..
+      dockerfile: ocr-api/Dockerfile
+      args:
+        SOURCE_REV: ${SOURCE_REV:-unknown}
+        SOURCE_DIRTY: ${SOURCE_DIRTY:-unknown}
+  proxy:
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.local", "--adapter", "caddyfile"]
+    ports:
+      - "127.0.0.1:${LOCAL_HTTPS_PORT:-18443}:8443"

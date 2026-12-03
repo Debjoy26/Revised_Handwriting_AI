@@ -1,0 +1,22 @@
+# JWT authentication overlay for LOCAL verification (and for a non-production environment that wants jwt): use with compose.local.yaml, e.g.
+#   docker compose -f compose.yaml -f compose.local.yaml -f compose.jwt.yaml --env-file .env.local ...
+# PRODUCTION does not use this file: compose.prod.yaml is already jwt-only and self-contained.
+# The API validates OAuth2 JWT access tokens (issuer, audience, expiry, scope, signature) against a LOCAL JWKS file; the shared staging token is neither
+# mounted nor accepted. The API container has no outbound network, so keys are distributed as a file: see ocr-api/AUTH.md (key distribution, rotation).
+# Per-caller quota defaults below are placeholders (30 requests / 60 s per caller), in-memory, single instance, reset on restart: decide real values from
+# the staging sizing test. The base file mounts no secret, so the staging token does not exist in this mode.
+services:
+  api:
+    environment:
+      NBAI_AUTH_MODE: jwt
+      NBAI_JWT_ISSUER: ${NBAI_JWT_ISSUER:?set NBAI_JWT_ISSUER to the identity provider's issuer URL}
+      NBAI_JWT_AUDIENCE: ${NBAI_JWT_AUDIENCE:?set NBAI_JWT_AUDIENCE to this API's audience identifier}
+      NBAI_JWT_SCOPE: ${NBAI_JWT_SCOPE:-ocr:recognize}
+      NBAI_JWKS_RELOAD_SECONDS: ${NBAI_JWKS_RELOAD_SECONDS:-30}         # how often the API checks the key file's modification time
+      NBAI_JWKS_MAX_AGE_SECONDS: ${NBAI_JWKS_MAX_AGE_SECONDS:-604800}   # finite: 503 auth_keys_stale once the snapshot's refreshed_at is older than this (the API exits 2 if 0)
+      NBAI_JWKS_FUTURE_SKEW_SECONDS: ${NBAI_JWKS_FUTURE_SKEW_SECONDS:-300}
+      NBAI_QUOTA_REQUESTS: ${NBAI_QUOTA_REQUESTS:-30}
+      NBAI_QUOTA_WINDOW_SECONDS: ${NBAI_QUOTA_WINDOW_SECONDS:-60}
+    volumes:
+      # mount the DIRECTORY (not the file): an atomic rename inside it is then visible to the API; a bind-mounted single file would go stale
+      - ${NBAI_JWKS_DIR:?set NBAI_JWKS_DIR to the host directory that holds jwks.json}:/etc/nbai/jwks:ro

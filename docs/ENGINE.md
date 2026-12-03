@@ -1,5 +1,9 @@
 # notebook-ai OCR engine: architecture, pipeline specification, Android integration
 
+> **Current plan (Phase 5B note).** The mobile app **uploads the user-selected image to a hosted OCR API** (it needs connectivity for OCR), receives the **exact Raw OCR text**, and keeps the editable reviewed text separate from it.
+> The hosted API wraps this engine on a Linux server (`ocr-api/`, contract `ocr-api/openapi.yaml`; deployment preparation `deploy/RUNBOOK.md`; **not deployed**, hosted-model permission and production authentication still open).
+> The **Android integration material below (section 3) and the Android proof harness are historical engine-portability evidence** (build-verified, runtime-PENDING); they are **not** the current deployment plan. The engine API, pipeline specification and fixtures in this document remain the reference for the server.
+
 Status of this document: derived from the code at the commit named in `HANDOFF.md` ("Engine portability"). Everything marked
 **VERIFIED** was executed and inspected; everything marked **PENDING** was not. Nothing here says the engine is "Android-ready":
 Android build integration is verified, Android *runtime* acceptance is pending (see section 5).

@@ -1,0 +1,62 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+group = 'ai.notebookai'
+version = '0.1.0'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// The API runtime does NOT use the desktop image adapter or metadata-extractor/xmpcore (xmpcore's notice cannot be confirmed; see deploy/RELEASE_READINESS.md).
+// The unmodified desktop adapter is compiled into the TEST source set only, as the oracle that the API's own decoder must match bit for bit.
+def adapterSrc = layout.buildDirectory.dir('generated/adapter')
+tasks.register('stageAdapter', Copy) {
+    from(rootProject.file('../src/main/java')) {
+        include 'notebookai/ocr/DesktopImageIO.java'
+    }
+    into adapterSrc
+}
+sourceSets.test.java.srcDir adapterSrc
+tasks.named('compileTestJava') { dependsOn 'stageAdapter' }
+
+def jetty = '12.0.16'
+dependencies {
+    implementation project(':engine')
+    // Native runtime for the desktop JVM (the engine compiles against the Java API only); same version as the desktop app and the container proof.
+    implementation 'com.microsoft.onnxruntime:onnxruntime:1.22.0'
+    // HTTP + multipart: Jetty (maintained, streaming multipart with size limits). JSON writing: Jackson core. slf4j-nop: Jetty never logs request data on its own.
+    implementation "org.eclipse.jetty:jetty-server:${jetty}"
+    implementation "org.eclipse.jetty.ee10:jetty-ee10-servlet:${jetty}"
+    implementation 'com.fasterxml.jackson.core:jackson-core:2.18.2'
+    // JWT/JWKS validation (maintained library; no hand-written signature or claim code).
+    implementation 'com.nimbusds:nimbus-jose-jwt:9.47'
+    runtimeOnly 'org.slf4j:slf4j-nop:2.0.16'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.12.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.12.2'
+    testImplementation 'com.fasterxml.jackson.core:jackson-databind:2.18.2'
+    // Test-only: the oracle (desktop adapter + metadata-extractor) for the EXIF/decoder parity tests. Never packaged.
+    testImplementation 'com.drewnoakes:metadata-extractor:2.19.0'
+}
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    testLogging { events 'failed'; exceptionFormat 'short' }
+}
+
+application {
+    mainClass = 'notebookai.api.Main'
+}
