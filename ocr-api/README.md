@@ -9,6 +9,8 @@ not suitable for remote traffic. The contract is `openapi.yaml` (validated again
 * `src/main/java/notebookai/api/`: Jetty 12 (ee10 servlet), Jackson-core, Nimbus JOSE+JWT (token validation) and the engine. **The API runtime does not use the desktop image adapter, metadata-extractor or xmpcore**: `ApiImageDecoder` + `ExifOrientation` replace them and are proven bit-for-bit identical to the unmodified desktop adapter by tests (see `deploy/RELEASE_READINESS.md` 2.2). No JavaFX, no recognition logic.
 * Separate Gradle build (like `container-proof/` and `android-proof/`); `container-proof/` and its Dockerfile are unchanged and still work.
 
+**Documents:** [`api.md`](api.md) (readable reference) · [`openapi.yaml`](openapi.yaml) (contract) · [`AUTH.md`](AUTH.md) (authentication, key snapshot contract, quotas) · [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) · deployment stack and runbook: [`../deploy/RUNBOOK.md`](../deploy/RUNBOOK.md), release record: [`../deploy/RELEASE_READINESS.md`](../deploy/RELEASE_READINESS.md).
+
 ## Behavior in one page
 
 | Topic | Behavior |
@@ -56,6 +58,9 @@ export NBAI_TOKEN="$(cat "$HOME/.nbai-dev/token")"     # for curl only; the cont
 # 4. run: loopback-only port, read-only root, no capabilities, models and token mounted read-only
 docker run --rm --name nbai-api --read-only --tmpfs /tmp:rw,exec,size=256m --cap-drop ALL --security-opt no-new-privileges --memory 2g \
   -p 127.0.0.1:18080:8080 -v "$PWD/models:/models:ro" -v "$HOME/.nbai-dev/token:/run/secrets/nbai_api_token:ro" notebook-ai-ocr-api
+
+# 4b. jwt mode instead (local test issuer; no staging token, no identity provider): see scripts/jwt-smoke.sh for the full container flags. Production uses deploy/compose.prod.yaml,
+#     which is jwt-only and makes the API refuse to start with any staging configuration.
 
 # 5. call it (second terminal)
 curl -s http://127.0.0.1:18080/health/ready
@@ -107,6 +112,7 @@ Nothing is deployed and production authentication is not approved or live. The a
 | 11 | API decoder (no metadata-extractor/xmpcore) equals the desktop adapter bit for bit: EXIF 1-8 both byte orders, PNG eXIf, odd values, alpha/gray, public fixtures, real EXIF photo; 3000 damaged inputs never throw | `ImageParityTest` (6) | PASS |
 | 12 | Key snapshot: same-mtime and same-size atomic replacement retires a key (also through the container's read-only directory mount); whole-snapshot replacement, nothing merged back; freshness only from `refreshed_at` (touch, identical rewrite, restart do not renew; refresh with unchanged keys does); invalid/unreadable/future-dated replacements ignored without extending the deadline; expired => 503 `auth_keys_stale`, fresh publication restores service; startup fails closed (no snapshot, MAX_AGE 0, no `refreshed_at`) | `JwtAuthTest`, `jwt-smoke.sh` sections 1, 4, 5 | PASS |
 | 13 | Production is jwt-only: supported file renders and starts; each required variable refused when missing; production + staging overlay / staging file (both orders) / staging-mode override / both overlays refused by the API at startup | `ProductionGuardTest`, `deploy/scripts/prod-config-check.sh` (23 checks; Compose render + `docker run` with the rendered env) | PASS |
+| 14 | Real Docker Compose (local): staging-token overlay (exact fixture, 401, proxy vs API 413s, busy 503, shutdown/restart, missing/altered models) and jwt overlay (401/403, 429, key rotation incl. same-mtime retirement) | `deploy/scripts/compose-check.sh` (44), `compose-jwt-check.sh` (26) | PASS |
 | - | Fail-closed startup (no token file -> exit 2); token/filename absent from logs; no upload on disk | `http-smoke.sh` section 5, `ApiServerTest` | PASS |
 | - | ARM64, Windows/WSL 2, Hostinger VPS, concurrent clients > 2, real phone photos, 12 MP photos, slow-network clients, load/soak | | **NOT RUN** |
 
