@@ -3,12 +3,13 @@ info:
   title: Notebook-AI OCR API
   version: 1.0.0-dev
   description: |
-    Private development/staging API around the Notebook-AI OCR engine. It accepts ONE page image and returns the engine's **exact raw text**.
-    The mobile app owns the editable transcript, spelling suggestions and storage; this service keeps no uploads, transcripts or user data.
+    Private API around the Notebook-AI OCR engine. The mobile app uploads ONE page image over HTTPS (OCR needs connectivity) and receives the engine's **exact raw text**.
+    The app owns the editable reviewed transcript (kept separate from the Raw OCR), spelling suggestions and storage; this service keeps no uploads, transcripts or user data.
 
     **Status: not deployed. Two authentication modes exist (see AUTH.md):** `staging-token` (one shared development credential for named private testers) and `jwt`
-    (OAuth2 JWT access tokens validated against a local JWKS file; the production design, pending approval of an identity provider). Plain HTTP on loopback is for
-    local testing only; TLS is terminated by the reverse proxy.
+    (OAuth2 JWT access tokens validated against a local key snapshot `{keys, refreshed_at}`; the production design and the **only** mode production accepts, pending approval of an identity provider
+    and a real key publisher). Plain HTTP on loopback is for local testing only; TLS is terminated by the reverse proxy, which exposes only `POST /v1/ocr` (not `/health/*`);
+    proxy-generated errors (413, 404, 502) are plain responses, not this JSON envelope.
 
     Request handling order (each step is cheaper than the next): bearer credential (401/403/503 `auth_keys_stale`) -> readiness (503) -> **per-caller quota (429)** ->
     media type (415) -> declared Content-Length (413) -> the single inference slot (503 `busy`) -> bounded read of the body and multipart parsing (400/408/413) ->
@@ -23,6 +24,11 @@ info:
 servers:
   - url: http://127.0.0.1:18080
     description: "local container published on loopback only"
+  - url: https://{domain}
+    description: "future public base URL behind the TLS proxy (placeholder; nothing is deployed)"
+    variables:
+      domain:
+        default: ocr.example.invalid
 security:
   - bearerAuth: []
 paths:
@@ -32,7 +38,7 @@ paths:
       summary: Recognize one page image
       description: |
         Send `multipart/form-data` with exactly one file part named `image` (JPEG or PNG). The real format is verified from the content, not the
-        file name or the declared part type. EXIF orientation is applied by the engine's image adapter; no pre-shrinking is done.
+        file name or the declared part type. EXIF orientation (JPEG APP1 / PNG eXIf) is applied by the API's own decoder, parity-tested against the desktop adapter; no pre-shrinking is done.
         `rawText` is the engine output unmodified (line endings, whitespace and Unicode preserved). `outcome` is `no_text` exactly when `rawText` is the
         empty string; the output is never trimmed or normalized to decide that.
         If the caller disconnects or the response deadline passes while the engine is running, the native call is NOT cancelled: it finishes, and the
