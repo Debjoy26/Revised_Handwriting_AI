@@ -1,9 +1,9 @@
 # Notebook-AI OCR API reference
 
-Private development build (local container, plain HTTP on `127.0.0.1`). Machine-readable contract: `openapi.yaml`. Setup and commands: `README.md`.
+Not deployed: a private build verified locally (plain HTTP on `127.0.0.1`; TLS is terminated by the reverse proxy in front of it). Machine-readable contract: `openapi.yaml`. Setup and commands: `README.md`. Authentication design: `AUTH.md`.
 The API takes one page image and returns the OCR engine's exact raw text. It stores nothing and does no spelling correction.
 
-**Base URL (local test):** `http://127.0.0.1:18080`
+**Base URL (local test):** `http://127.0.0.1:18080`. Behind the proxy the future base URL is `https://<NBAI_DOMAIN>` (placeholder; only `POST /v1/ocr` is exposed there, not `/health/*`).
 
 ## Endpoints at a glance
 
@@ -22,7 +22,7 @@ Any other path returns `404` with code `not_found`. Wrong methods return `405` (
 
 Recognize one page image.
 
-**Authentication:** header `Authorization: Bearer <token>`. `staging-token` mode: one shared development token from a mounted file (private staging for named testers only). `jwt` mode: an OAuth2 JWT **access token** (RS256/ES256, with `kid`, `iss`, `aud` = this API, `exp`, `sub`, scope `ocr:recognize`) validated against a local key file; see `AUTH.md`. Never put it in a URL.
+**Authentication:** header `Authorization: Bearer <token>`. `staging-token` mode: one shared development token from a mounted file (private staging for named testers only). `jwt` mode (the only mode production accepts): an OAuth2 JWT **access token**, not an ID token (RS256/ES256, with `kid`, `iss`, `aud` = this API, `exp`, `sub`, scope `ocr:recognize`), validated against a local key snapshot `{keys, refreshed_at}`; production approval and the identity provider are still open. Never put a credential in a URL.
 
 **Request:** `Content-Type: multipart/form-data` with **exactly one** file part named `image`.
 
@@ -34,7 +34,7 @@ Recognize one page image.
 | Max pixels | 2,000,000 decoded pixels |
 | Max width or height | 4096 px each |
 | Parts | exactly one, a file part named `image`; duplicates or extra parts are rejected |
-| EXIF orientation | applied by the engine's image adapter |
+| EXIF orientation | applied by the API's own decoder (JPEG APP1 / PNG `eXIf` Orientation tag, parity-tested against the desktop adapter) |
 
 **Success: `200`**
 
@@ -62,7 +62,7 @@ No geometry, confidence scores or timings are returned.
 | 400 | `empty_image` | the `image` part is empty | no |
 | 400 | `malformed_multipart` | body is not valid multipart | no |
 | 400 | `image_unreadable` | JPEG/PNG signature but unreadable or corrupt content | no |
-| 401 | `unauthorized` | missing or invalid token; response has `WWW-Authenticate: Bearer realm="notebook-ai"` (adds `error="invalid_token"` for a wrong token) | no |
+| 401 | `unauthorized` | missing or invalid token (jwt: bad signature, issuer, audience, expiry, algorithm, kid, or an ID token); response has `WWW-Authenticate: Bearer realm="notebook-ai"` (adds `error="invalid_token"` when a token was sent); the reason is never revealed | follow the sign-in/refresh flow, then once |
 | 403 | `insufficient_scope` | jwt mode: valid token without the `ocr:recognize` scope; `WWW-Authenticate` carries `error="insufficient_scope"` | no, re-authenticate with the right scope |
 | 405 | `method_not_allowed` | method other than POST | no |
 | 408 | `request_timeout` | upload too slow (read deadline 20 s). The connection is normally just dropped; the status is only logged | once |
@@ -88,12 +88,12 @@ Error responses to uploads close the connection.
 - Only **one** image is recognized at a time and there is no waiting queue: a second request while one is running gets `503 busy` immediately.
 - If the caller disconnects or the response deadline passes during recognition, the engine call is **not** cancelled; the slot stays busy until it finishes.
 - Checks run cheapest first: token, readiness, **quota**, media type, declared size, slot, then body reading, part rules, image inspection, decode and recognition. Rejected inputs never reach the engine.
-- Nothing is written to disk. Logs hold only request id, route, status, time and error code.
+- Nothing is written to disk. Logs hold only request id, route, status, time and error code, plus (jwt mode) a short server-side `reason` category and a pseudonymous `caller=<8 hex>` label; never tokens, subjects, key ids, file names or OCR text.
 
 **Example**
 
 ```sh
-curl -sS -H "Authorization: Bearer $NBAI_TOKEN" \
+curl -sS -H "Authorization: Bearer $TOKEN" \   # an access token (jwt mode) or, for private staging only, the staging token
   -F "image=@src/test/resources/fixtures/print-900x500.png" \
   http://127.0.0.1:18080/v1/ocr
 ```
@@ -131,13 +131,28 @@ No paths, credentials or traces are ever included.
 | `NBAI_JWT_LEEWAY_SECONDS`, `NBAI_JWKS_RELOAD_SECONDS`, `NBAI_JWKS_MAX_AGE_SECONDS`, `NBAI_JWKS_FUTURE_SKEW_SECONDS` | 30, 30, 604800, 300 | token clock allowance; snapshot re-read interval (content digest); snapshot freshness limit (**must be > 0**); allowed `refreshed_at` skew |
 | `NBAI_PRODUCTION`, `NBAI_STAGING` | unset | deployment markers set by `deploy/compose.prod.yaml` / `compose.staging.yaml`; production refuses to start unless jwt-only (see AUTH.md) |
 | `NBAI_QUOTA_REQUESTS`, `NBAI_QUOTA_WINDOW_SECONDS`, `NBAI_QUOTA_MAX_CALLERS` | 30 in jwt mode / 0 (off) in staging mode, 60, 10000 | per-caller quota (in memory, single instance, reset on restart) |
-| `NBAI_API_TOKEN_FILE` | `/run/secrets/nbai_api_token` | file holding the bearer token (24+ printable ASCII characters); the server refuses to start without it |
+| `NBAI_API_TOKEN_FILE` | `/run/secrets/nbai_api_token` | staging-token mode only: file holding the shared token (24+ printable ASCII characters; the server refuses to start without it). In production this file must NOT be mounted: the API refuses to start if it is |
 | `NBAI_BIND`, `NBAI_PORT` | `0.0.0.0`, `8080` | listen address inside the container |
 | `NBAI_MAX_FILE_BYTES`, `NBAI_MAX_BODY_BYTES` | 5242880, 6291456 | upload limits |
 | `NBAI_MAX_PIXELS`, `NBAI_MAX_SIDE` | 2000000, 4096 | image limits |
 | `NBAI_READ_DEADLINE_MS`, `NBAI_IDLE_TIMEOUT_MS` | 20000, 10000 | slow-upload cut-off, network idle timeout |
 | `NBAI_INFERENCE_DEADLINE_MS`, `NBAI_SHUTDOWN_GRACE_MS` | 30000, 60000 | response deadline, shutdown wait |
 
+## Client guidance (mobile app)
+
+| Status | Meaning for the app |
+|---|---|
+| 200 `recognized` / `no_text` | show `rawText` as read-only Raw OCR (copied into the separate editable Transcript); `no_text`: tell the user, offer a retake |
+| 401 | renew the access token via sign-in/refresh, retry once |
+| 403 `insufficient_scope` | do not retry unchanged |
+| 429 `quota_exceeded` | honor `Retry-After`; no loop |
+| 503 `busy` / `inference_timeout` | bounded backoff, a few attempts |
+| 503 `auth_keys_stale` | server-side key availability: do not refresh the user's token; retry much later |
+| 413 | the image must change before any retry |
+| connection reset | retry once after a short delay |
+
+A non-JSON error body comes from the proxy (413, 404, 502), not from the API.
+
 ## Status of this API
 
-Not deployed. Production identity-provider selection and the staging sizing test are still open (see `deploy/RELEASE_READINESS.md`). See `README.md` for the test matrix, measurements and Phase 3 inputs.
+Not deployed, no production approval. Open: hosted-model permission, identity-provider selection and real-provider testing, the real key publisher (only a local test publisher exists), production quota values, VPS sizing, public TLS (see `deploy/RELEASE_READINESS.md`). See `README.md` for the test matrix and measurements.
