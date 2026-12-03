@@ -8,6 +8,8 @@ Pure **Java 21** + **JavaFX 21** user interface + **ONNX Runtime 1.22 (CPU)** ru
 **PaddleOCR PP-OCRv6_small** detector and recognizer. No Python, no server, no GPU, and **no network access
 at runtime** — your images and text never leave your machine.
 
+> **Scope of that statement:** it describes the **desktop application**. The repository also contains a separate, **not yet deployed** hosted OCR backend for the mobile app (`ocr-api/`, `deploy/`): the mobile app uploads the selected image over HTTPS, receives the exact Raw OCR text and keeps its editable reviewed text separate. See [Hosted OCR backend](#hosted-ocr-backend-for-the-mobile-app-not-deployed).
+
 | | |
 |---|---|
 | Status | Phases 0–5 of the roadmap complete (Phase 5 accepted for the documented scope) |
@@ -41,9 +43,10 @@ at runtime** — your images and text never leave your machine.
 14. [Testing and verification](#testing-and-verification)
 15. [Privacy](#privacy)
 16. [Repository layout](#repository-layout)
-17. [Known limitations and unverified paths](#known-limitations-and-unverified-paths)
-18. [Troubleshooting](#troubleshooting)
-19. [Licences and credits](#licences-and-credits)
+17. [Hosted OCR backend for the mobile app](#hosted-ocr-backend-for-the-mobile-app-not-deployed)
+18. [Known limitations and unverified paths](#known-limitations-and-unverified-paths)
+19. [Troubleshooting](#troubleshooting)
+20. [Licences and credits](#licences-and-credits)
 
 ---
 
@@ -522,6 +525,9 @@ src/main/java/notebookai/  the DESKTOP application (the Gradle root project)
   eval/      CER/WER, alignment, evaluate task
   ui/        JavaFX application (Main, NotebookAiApp)
 src/test/java/…   JUnit 5 tests mirroring the packages
+ocr-api/     hosted OCR API for the mobile app (separate Gradle build, Jetty + the engine; contract openapi.yaml, auth design AUTH.md); NOT deployed
+container-proof/  headless Linux-container proof that the engine, native runtime and models work together
+deploy/      Docker Compose + Caddy stack, runbook (RUNBOOK.md) and release-readiness record (RELEASE_READINESS.md) for the hosted API; nothing deployed
 install.sh · install.cmd   installers (Linux / Windows); Makefile dispatches to them and to Gradle
 tools/       download-models.sh/.ps1 · install-windows.ps1 · verify-install.sh · verify-install-windows.ps1 · xcheck/ (Python, optional)
 .github/workflows/installers.yml   Linux + Windows installer tests (CI)
@@ -532,7 +538,7 @@ third-party/ upstream PaddleOCR licence
 Makefile · build.gradle · settings.gradle · gradlew
 ```
 
-**Mobile developers: start with [`docs/MOBILE_HANDOFF.md`](docs/MOBILE_HANDOFF.md) (checklist, fixtures, the exact Android device tests still required).**
+**Mobile developers: the current plan is to upload the chosen image to the hosted OCR API** ([`ocr-api/api.md`](ocr-api/api.md), [`ocr-api/openapi.yaml`](ocr-api/openapi.yaml)); [`docs/MOBILE_HANDOFF.md`](docs/MOBILE_HANDOFF.md) keeps the Android on-device checklist and fixtures as historical engine-portability evidence.
 
 **Engine / mobile handoff:** the OCR engine is a separate module (`engine/`) with a documented contract, pipeline specification and an
 Android proof harness: see [`docs/ENGINE.md`](docs/ENGINE.md). Android *build* integration is verified; Android *runtime* acceptance is pending
@@ -550,6 +556,18 @@ A guided tour of the design is in [`fde.md`](fde.md). The earlier React-Native/A
 under the `archive/android-rn-phase0` tag.
 
 ---
+
+## Hosted OCR backend for the mobile app (not deployed)
+
+A separate service wraps the same engine on a Linux server so the mobile app can upload one page image (JPEG or PNG) and receive the **exact raw OCR text**; the app owns the editable reviewed text, spelling suggestions and storage. The server stores nothing.
+
+| Where | What |
+|---|---|
+| `ocr-api/` | the API (`POST /v1/ocr`, `GET /health/live`, `GET /health/ready`), tests, `openapi.yaml`, `api.md`, `AUTH.md`, third-party notices; its own `README.md` has commands and the test matrix |
+| `container-proof/` | the Phase 1 container proof |
+| `deploy/` | Compose + Caddy stack (production is JWT-only), `RUNBOOK.md`, `RELEASE_READINESS.md` |
+
+Status: verified **locally only** (Linux x86-64, Docker): module tests, container and Docker Compose checks. **Not deployed, not approved for public use.** Open: hosted-model permission, identity-provider selection and the real key publisher, production quota values, VPS sizing and staging, public TLS. The desktop application is unaffected.
 
 ## Known limitations and unverified paths
 
