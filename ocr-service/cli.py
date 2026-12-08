@@ -1,18 +1,42 @@
-"""M0 CLI: validate engine + model on fixtures (GO/NO-GO gate)."""
+"""M0 CLI: run the real pipeline on fixtures; prints regions + combined text + CER vs expected."""
 import argparse
+import os
 from pathlib import Path
 
-from ocr.pipeline import DET_BOX_THRESH, DROP_SCORE
+os.environ.setdefault("MODELS_DIR", "../models")
+
+from ocr.engine import DROP_SCORE, OcrEngine
+from ocr.pipeline import DET_BOX_THRESH
+from ocr import imageops
+
+
+def cer(ref: str, hyp: str) -> tuple:
+    import difflib
+    sm = difflib.SequenceMatcher(None, ref, hyp)
+    edits = sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in sm.get_opcodes() if tag != "equal")
+    return edits, len(ref), (edits / len(ref) if ref else 0.0)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", nargs="+", required=True)
+    ap.add_argument("--expected", default=None, help="expected text file for single-image CER")
+    ap.add_argument("--models", default=os.environ.get("MODELS_DIR", "../models"))
     args = ap.parse_args()
     print(f"det_box_thresh={DET_BOX_THRESH} drop_score={DROP_SCORE}")
+    engine = OcrEngine.open(Path(args.models))
+    print(f"identity: {engine.identity()}")
+    expected = Path(args.expected).read_text(encoding="utf-8").strip() if args.expected else None
     for img in args.images:
-        p = Path(img)
-        print(f"{p.name}: exists={p.exists()} (TODO: real CER + fingerprint in M0)")
+        bgr = imageops.decode_apply_exif(img)
+        r = engine.recognize(bgr)
+        print(f"== {img} ({r['width']}x{r['height']}, {r['totalMs']:.0f}ms, {len(r['regions'])} regions)")
+        for reg in r["regions"]:
+            print(f"  box={reg['box']} det={reg['detScore']:.3f} rec={reg['recScore']:.3f} text={reg['text']!r}")
+        print(f"-- combined --\n{r['combinedText']}\n-- end --")
+        if expected is not None and len(args.images) == 1:
+            e, n, v = cer(expected, r["combinedText"])
+            print(f"CER: {e}/{n} = {v:.3f}")
     return 0
 
 

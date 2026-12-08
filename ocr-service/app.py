@@ -1,22 +1,33 @@
-"""OCR HTTP service. Same shape as ocr-api/openapi.yaml (internal use).
-
-Day-1: backend may still call the Java sidecar; this service replaces it
-once M0 parity passes (print exact, handwriting tracked, PDF delta in range).
-"""
+"""OCR HTTP service. Same shape as ocr-api/openapi.yaml (internal use)."""
+import io
 import os
+from functools import lru_cache
+from pathlib import Path
+
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
-from ocr.pipeline import DET_BOX_THRESH, DROP_SCORE
+from ocr.engine import DROP_SCORE, OcrEngine
+from ocr.pipeline import DET_BOX_THRESH
+from ocr import imageops
 
-MODELS_DIR = os.environ.get("MODELS_DIR", "../models")
+MODELS_DIR = Path(os.environ.get("MODELS_DIR", "../models"))
 
 app = FastAPI(title="ocr-service")
 
 
+@lru_cache(maxsize=1)
+def get_engine() -> OcrEngine:
+    return OcrEngine.open(MODELS_DIR)
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "det_box_thresh": DET_BOX_THRESH, "drop_score": DROP_SCORE}
+    try:
+        ident = get_engine().identity()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"models_unavailable: {e}")
+    return {"status": "ok", "det_box_thresh": DET_BOX_THRESH, "drop_score": DROP_SCORE, "identity": ident}
 
 
 @app.post("/ocr")
@@ -27,9 +38,27 @@ async def ocr(image: UploadFile = File(...)):
     ctype = (image.content_type or "").lower()
     if ctype not in ("image/jpeg", "image/png", "application/octet-stream"):
         raise HTTPException(status_code=415, detail="unsupported_image_format")
-    # TODO M0: real DetPreprocess -> det ORT -> DbPostprocess -> crops ->
-    # rec ORT -> CTC decode -> ReadingOrder. Must stay rule-for-rule with engine/.
-    return JSONResponse({"outcome": "not_implemented", "rawText": "", "pages": []})
+    try:
+        from PIL import Image as PilImage
+        PilImage.open(io.BytesIO(data)).verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="image_unreadable")
+    try:
+        bgr = imageops.decode_apply_exif(data)
+        if bgr.shape[0] * bgr.shape[1] > 120_000_000:
+            raise HTTPException(status_code=413, detail="image_pixels_exceeded")
+        result = get_engine().recognize(bgr)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"recognition_failed: {type(e).__name__}")
+    raw = result["combinedText"]
+    return JSONResponse({
+        "outcome": "recognized" if raw else "no_text",
+        "rawText": raw,
+        "regions": result["regions"],
+        "identity": result["identity"],
+    })
 
 
 def main() -> None:
