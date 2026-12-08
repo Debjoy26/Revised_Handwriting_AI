@@ -1,0 +1,68 @@
+# Deploy runbook — VPS (backend) + cloud (frontend)
+
+Target split: Django + ocr-service on Hostinger VPS (Ubuntu 24.04, Docker),
+React static on Hostinger cloud. Nothing builds on the VPS except images.
+
+## 1. Provision VPS
+
+Ubuntu 24.04, Docker Engine + Compose plugin, ports 80/443 open.
+Copy to VPS: `backend/ ocr-service/ models/ infra/compose.vps.yaml infra/Caddyfile`
+(models are read-only mounts, never baked into images).
+
+## 2. Configure
+
+On the VPS, create `.env` next to the compose file:
+
+```sh
+DJANGO_SECRET_KEY=<long random>
+DJANGO_DEBUG=0
+API_DOMAIN=api.example.com
+FRONTEND_URL=https://app.example.com
+OCR_SERVICE_URL=http://ocr-service:8001
+```
+
+## 3. Bring up
+
+```sh
+docker compose -f compose.vps.yaml up -d --build
+docker compose -f compose.vps.yaml exec backend python manage.py migrate
+docker compose -f compose.vps.yaml exec backend python manage.py createsuperuser
+```
+
+Caddy (host or VPS edge) terminates TLS for `$API_DOMAIN` and reverse-proxies
+to `127.0.0.1:8000` (see `infra/Caddyfile`). Cookies are `Secure=None` only
+when `FRONTEND_URL=https://…`.
+
+## 4. Smoke test (from any machine)
+
+```sh
+curl -s https://api.example.com/api/csrf/ -c jar
+# sign up, upload print fixture, poll until ready, expect exact text
+```
+
+## 5. Backup / restore
+
+```sh
+sh infra/backup.sh /var/backups/nbai   # tarball: db.sqlite3 + media/
+# restore: stop backend, unpack tarball over backend/, restart, migrate
+```
+
+Suggested schedule: daily tarball, keep 7, copy one off-host weekly.
+RPO ≈ 24h, RTO ≈ 1h (re-provision + unpack + up).
+
+## 6. Rollback
+
+Images are built locally and pushed by digest; keep the previous digest.
+`docker compose` with the previous image tag + same `/models` + unpacked
+backup = rollback. Frontend: re-upload previous `dist/` to cloud.
+
+## 7. Frontend (cloud)
+
+```sh
+cd frontend
+VITE_API_BASE=https://api.example.com npm run build
+# upload frontend/dist/ to the Hostinger cloud site (static, no server code)
+```
+
+Verified locally (P4): `compose.vps.yaml config` renders; 10-doc batch
+(images + PDFs + rejections) all green — see `docs/WEB_PLAN.md`.
