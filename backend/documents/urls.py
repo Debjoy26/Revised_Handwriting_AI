@@ -10,6 +10,8 @@ urlpatterns = [
     path("documents/<uuid:pk>/export/", views.DocumentExport.as_view()),
     path("pages/<uuid:pk>/", views.PageUpdate.as_view()),
     path("pages/<uuid:pk>/delete/", views.PageDelete.as_view()),
+    path("pages/<uuid:pk>/restore/", views.PageRestore.as_view()),
+    path("pages/<uuid:pk>/reextract/", views.PageReextract.as_view()),
     path("pages/<uuid:pk>/recognize/", views.PageRecognize.as_view()),
     path("pages/<uuid:pk>/prep/", views.PagePrepUpdate.as_view()),
     path("pages/<uuid:pk>/working-image/", views.PageWorkingImage.as_view()),

@@ -72,6 +72,23 @@ export const fetchDocument = (id: string) => get('/api/documents/' + encodeURICo
 export const updatePage = (id: string, edited_text: string) =>
   mut('/api/pages/' + encodeURIComponent(id) + '/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ edited_text }) });
 
+export const restorePage = (id: string) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/restore/', { method: 'PATCH' });
+
+async function confirmable(path: string, body: any, what: string): Promise<any> {
+  try {
+    return await mut(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (e: any) {
+    if (String(e.message).includes('409') && confirm(what + ' Continue?')) {
+      return mut(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) });
+    }
+    throw e;
+  }
+}
+
+export const reextractPage = (id: string) =>
+  confirmable('/api/pages/' + encodeURIComponent(id) + '/reextract/', {}, 'Re-extract replaces this page\u2019s results. The transcript keeps your edits.');
+
 export const deleteDocument = (id: string) =>
   mut('/api/documents/' + encodeURIComponent(id) + '/delete/', { method: 'DELETE' });
 
@@ -105,7 +122,7 @@ export const getMe = () => get('/api/me/');
 export const patchMe = (body: any) =>
   mut('/api/me/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-export async function downloadExport(id: string, fmt: 'json' | 'csv', labels = false): Promise<void> {
+export async function downloadExport(id: string, fmt: 'json' | 'csv' | 'txt', labels = false): Promise<void> {
   const t = await csrfToken();
   const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/export/?as=' + fmt + (labels ? '&labels=1' : ''),
     { credentials: 'include', headers: { 'X-CSRFToken': t } });

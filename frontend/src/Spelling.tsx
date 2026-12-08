@@ -105,7 +105,15 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
 
 export function SpellingPrefs({ lang, enabled, onChange }: { lang: string; enabled: boolean; onChange: () => void }) {
   const [words, setWords] = useState<string[]>([]);
-  useEffect(() => { api.spellingWords().then((r) => setWords(r.words)).catch(() => {}); }, []);
+  async function refresh() {
+    try {
+      const r = await api.spellingWords();
+      setWords(r.words);
+    } catch {
+      /* ignore */
+    }
+  }
+  useEffect(() => { refresh(); }, []);
   return (
     <div style={{ border: '1px dashed #bbb', padding: 8, marginTop: 8 }}>
       <label><input type="checkbox" checked={enabled} onChange={async (e) => { await api.patchMe({ spelling_enabled: e.target.checked }); onChange(); }} /> Spelling assistance</label>
@@ -114,7 +122,13 @@ export function SpellingPrefs({ lang, enabled, onChange }: { lang: string; enabl
         <option value="en-GB">en-GB</option>
         <option value="en-CA">en-CA</option>
       </select>
-      <p>Personal dictionary ({words.length}): {words.join(', ') || '—'}</p>
+      <p>Personal dictionary ({words.length}):</p>
+      <ul>
+        {words.map((w) => (
+          <li key={w}>{w} <button onClick={async () => { await api.spellingRemoveWord(w); refresh(); onChange(); }}>Remove</button></li>
+        ))}
+      </ul>
+      {words.length === 0 && <p>—</p>}
     </div>
   );
 }

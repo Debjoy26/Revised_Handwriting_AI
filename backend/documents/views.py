@@ -254,6 +254,53 @@ class PageDelete(generics.DestroyAPIView):
                 p.save(update_fields=["page_no"])
 
 
+class PageRestore(generics.UpdateAPIView):
+    """Restore Raw: copy raw_text back over edited_text (explicit user action)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = PageSerializer
+    http_method_names = ["patch"]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def update(self, request, *args, **kwargs):
+        page = self.get_object()
+        page.edited_text = page.raw_text
+        page.save(update_fields=["edited_text"])
+        return Response(self.get_serializer(page).data)
+
+
+class PageReextract(generics.UpdateAPIView):
+    """Re-run OCR on a page. 409 when the transcript has edits unless confirmed."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = PageSerializer
+    http_method_names = ["patch"]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def update(self, request, *args, **kwargs):
+        page = self.get_object()
+        if page.edited_text and not request.data.get("confirm"):
+            return Response(
+                {"detail": "re-extract replaces results; transcript edits are kept but raw will change",
+                 "code": "confirm_overwrite"},
+                status=409,
+            )
+        page.raw_text = ""
+        page.regions = []
+        page.status = "queued"
+        page.ocr_rev = page.prep_rev - 1  # force one more worker pass for the same prep
+        page.save(update_fields=["raw_text", "regions", "status", "ocr_rev"])
+        page.document.status = "processing"
+        page.document.error = ""
+        page.document.save(update_fields=["status", "error"])
+        enqueue_document(page.document_id)
+        return Response(self.get_serializer(page).data)
+
+
 class DocumentMovePage(generics.UpdateAPIView):
     """Swap a page with its neighbor (direction up|down). Desktop ▲/▼ parity."""
 
@@ -400,5 +447,10 @@ class DocumentExport(generics.RetrieveAPIView):
                 w.writerow([r["page_no"], r["status"], _csv_safe(r["raw_text"]), _csv_safe(r["edited_text"]), _csv_safe(text)])
             resp = HttpResponse(buf.getvalue(), content_type="text/csv")
             resp["Content-Disposition"] = f'attachment; filename="{doc.filename}-export.csv"'
+            return resp
+        if fmt == "txt":
+            parts = [((r["label"] + "\n") if r["label"] else "") + r["text"] for r in rows]
+            resp = HttpResponse("\n\n".join(parts), content_type="text/plain; charset=utf-8")
+            resp["Content-Disposition"] = f'attachment; filename="{doc.filename}-export.txt"'
             return resp
         return JsonResponse({"id": str(doc.id), "filename": doc.filename, "pages": rows})

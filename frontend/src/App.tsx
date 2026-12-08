@@ -115,6 +115,29 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
       setErr(e.message);
     }
   }
+  async function restoreRaw() {
+    if (!confirm('Restore Raw? This replaces your edited text with the raw OCR output.')) return;
+    setErr('');
+    try {
+      const p = await api.restorePage(page.id);
+      setText(p.edited_text || '');
+      setSaved(true);
+      setTextRev((r) => r + 1);
+      onDirty(page.id, false);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+  async function reextract() {
+    setErr('');
+    try {
+      await api.reextractPage(page.id);
+      setSelIdx(null);
+      onPrep();
+    } catch (e: any) {
+      if (!String(e.message).includes('409')) setErr(e.message);
+    }
+  }
   async function copyText(t: string) {
     try {
       await navigator.clipboard.writeText(t);
@@ -323,8 +346,10 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
       <p><b>Raw (read-only):</b></p>
       <pre style={{ whiteSpace: 'pre-wrap', background: '#f4f4f4', padding: 8 }}>{page.raw_text || '(no text recognized)'}</pre>
       <p><b>Edited:</b></p>
-      <textarea ref={areaRef} value={text} onChange={(e) => markDirty(e.target.value)} rows={4} style={{ width: '100%' }} />
+      <textarea ref={areaRef} value={text} onChange={(e) => markDirty(e.target.value)} rows={4} style={{ width: '100%' }} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); } }} />
       <button onClick={save}>Save edit</button>
+      {' '}<button onClick={restoreRaw}>Restore Raw</button>
+      {' '}<button onClick={reextract}>Re-extract page</button>
       {saved && <span> saved</span>}
       {err && <p style={{ color: 'red' }}>{err}</p>}
       <SpellingPanel text={text} textRev={textRev} lang={spellLang} enabled={spellOn} onReplace={safeReplace} onSelect={selectRange} />
@@ -378,7 +403,25 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   function onDirty(pid: string, d: boolean) {
     setDirty((prev) => ({ ...prev, [pid]: d }));
   }
-  if (err) return <div><button onClick={onBack}>Back</button><p style={{ color: 'red' }}>{err}</p></div>;
+  useEffect(() => {
+    const guard = (e: BeforeUnloadEvent) => {
+      if (Object.values(dirty).some(Boolean)) e.preventDefault();
+    };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [dirty]);
+  function back() {
+    if (anyDirty && !confirm('You have unsaved edits. Leave without saving?')) return;
+    onBack();
+  }
+  async function copyCombined() {
+    try {
+      await navigator.clipboard.writeText(combined);
+    } catch (e: any) {
+      setErr('copy failed: ' + e.message);
+    }
+  }
+  if (err) return <div><button onClick={back}>Back</button><p style={{ color: 'red' }}>{err}</p></div>;
   if (!doc) return <div>Loading…</div>;
   const emptyPages = (doc.pages || []).filter((p: any) => !(p.edited_text || p.raw_text)).map((p: any) => p.page_no);
   const combined = (doc.pages || []).map((p: any) => {
@@ -387,12 +430,14 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   }).join('\n');
   return (
     <div>
-      <button onClick={onBack}>Back</button>
+      <button onClick={back}>Back</button>
       <h2>{doc.filename}{anyDirty ? ' *' : ''} [{doc.status}]</h2>
       {identity && <p style={{ color: '#555', fontSize: 12 }}>{identity}</p>}
       <label><input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels (--- Page N ---)</label>
-      {' '}      <button onClick={() => api.downloadExport(id, 'json', labels)}>Export JSON</button>
+      {' '}<button onClick={() => api.downloadExport(id, 'json', labels)}>Export JSON</button>
       {' '}<button onClick={() => api.downloadExport(id, 'csv', labels)}>Export CSV</button>
+      {' '}<button onClick={() => api.downloadExport(id, 'txt', labels)}>Export Text</button>
+      {' '}<button onClick={copyCombined}>Copy combined</button>
       {emptyPages.length > 0 && <p style={{ color: '#a60' }}>Warning: pages {emptyPages.join(', ')} contribute empty text.</p>}
       {(doc.pages || []).map((p: any) => <PageCard key={p.id + JSON.stringify(p.prep) + spellTick} page={{ ...p, document: doc.id }} docId={doc.id} onPrep={onPrep} onPages={onPages} onDirty={onDirty} spellLang={spellLang} spellOn={spellOn} />)}
       <SpellingPrefs lang={spellLang} enabled={spellOn} onChange={async () => { try { const m = await api.getMe(); setSpellLang(m.spelling_lang); setSpellOn(m.spelling_enabled); setSpellTick((t) => t + 1); } catch { /* ignore */ } }} />
