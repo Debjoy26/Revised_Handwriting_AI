@@ -7,6 +7,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from rest_framework import generics, permissions, serializers
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from .models import Document, Page
 from .worker import enqueue_document
@@ -15,8 +16,8 @@ from .worker import enqueue_document
 class PageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Page
-        fields = ["id", "page_no", "image", "raw_text", "edited_text", "status", "prep"]
-        read_only_fields = ["id", "page_no", "image", "raw_text", "status", "prep"]
+        fields = ["id", "page_no", "image", "raw_text", "edited_text", "status", "prep", "regions"]
+        read_only_fields = ["id", "page_no", "image", "raw_text", "status", "prep", "regions"]
 
 
 class DocumentSerializer(serializers.ModelSerializer):
@@ -166,8 +167,9 @@ class PagePrepUpdate(generics.UpdateAPIView):
         page.prep = new_prep
         page.prep_rev = (page.prep_rev or 0) + 1
         page.raw_text = ""
+        page.regions = []
         page.status = "queued"
-        page.save(update_fields=["prep", "prep_rev", "raw_text", "status"])
+        page.save(update_fields=["prep", "prep_rev", "raw_text", "regions", "status"])
         page.document.status = "processing"
         page.document.error = ""
         page.document.save(update_fields=["status", "error"])
@@ -198,11 +200,161 @@ class PageWorkingImage(generics.RetrieveAPIView):
         return HttpResponse(png, content_type="image/png")
 
 
+class PageRegionCrop(generics.RetrieveAPIView):
+    """The exact recognizer-crop thumbnail for one region (working-image pixels)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def retrieve(self, request, *args, **kwargs):
+        from django.http import HttpResponse
+
+        from .working_image import crop_polygon, render
+
+        page = self.get_object()
+        try:
+            idx = int(kwargs.get("idx", -1))
+            poly = page.regions[idx]["polygon"]
+        except (IndexError, KeyError, TypeError, ValueError):
+            return Response({"detail": "no such region"}, status=404)
+        with page.image.open("rb") as f:
+            data = f.read()
+        try:
+            png, _, _ = render(data, page.prep or {})
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        try:
+            thumb = crop_polygon(png, poly)
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        return HttpResponse(thumb, content_type="image/png")
+
+
 class DocumentDelete(generics.DestroyAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
         return Document.objects.filter(owner=self.request.user)
+
+
+class PageDelete(generics.DestroyAPIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def perform_destroy(self, instance):
+        doc = instance.document
+        super().perform_destroy(instance)
+        for i, p in enumerate(doc.pages.order_by("page_no"), start=1):
+            if p.page_no != i:
+                p.page_no = i
+                p.save(update_fields=["page_no"])
+
+
+class DocumentMovePage(generics.UpdateAPIView):
+    """Swap a page with its neighbor (direction up|down). Desktop ▲/▼ parity."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = DocumentSerializer
+
+    def get_queryset(self):
+        return Document.objects.filter(owner=self.request.user).prefetch_related("pages")
+
+    def update(self, request, *args, **kwargs):
+        doc = self.get_object()
+        try:
+            page_id = str(request.data.get("page_id", ""))
+            direction = request.data.get("direction")
+            pages = list(doc.pages.order_by("page_no"))
+            idx = next(i for i, p in enumerate(pages) if str(p.pk) == page_id)
+            j = idx - 1 if direction == "up" else idx + 1 if direction == "down" else idx
+            if j < 0 or j >= len(pages) or j == idx:
+                raise ValueError("cannot move")
+            pages[idx].page_no, pages[j].page_no = pages[j].page_no, pages[idx].page_no
+            pages[idx].save(update_fields=["page_no"])
+            pages[j].save(update_fields=["page_no"])
+        except (ValueError, StopIteration) as e:
+            raise serializers.ValidationError(str(e) or "bad move")
+        return Response(self.get_serializer(doc).data)
+
+
+class PageRecognize(generics.CreateAPIView):
+    """Targeted re-read of a rect (working-image px): selection (det+rec) or line (rec-only)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def post(self, request, *args, **kwargs):
+        import io
+
+        import requests
+        from django.conf import settings
+        from PIL import Image as PilImage
+
+        from .working_image import render
+
+        page = self.get_object()
+        try:
+            x0, y0, x1, y1 = (int(v) for v in request.data.get("rect", []))
+        except (TypeError, ValueError):
+            raise serializers.ValidationError("rect must be [x0,y0,x1,y1]")
+        kind = request.data.get("kind", "selection")
+        if kind not in ("selection", "line"):
+            raise serializers.ValidationError("kind must be selection|line")
+        with page.image.open("rb") as f:
+            data = f.read()
+        try:
+            png, ww, wh = render(data, page.prep or {})
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        x0, y0 = max(x0, 0), max(y0, 0)
+        x1, y1 = min(x1, ww), min(y1, wh)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            raise serializers.ValidationError("rect too small")
+        img = PilImage.open(io.BytesIO(png)).crop((x0, y0, x1, y1))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        endpoint = "/ocr-line" if kind == "line" else "/ocr"
+        try:
+            r = requests.post(
+                settings.OCR_SERVICE_URL.rstrip("/") + endpoint,
+                files={"image": ("sel.png", buf.getvalue(), "image/png")},
+                timeout=180,
+            )
+            r.raise_for_status()
+        except requests.RequestException as e:
+            raise serializers.ValidationError(f"recognizer unavailable: {e}")
+        body = r.json()
+        if kind == "line":
+            return Response({"text": body.get("rawText", ""), "score": body.get("score", 0.0)})
+        regs = body.get("regions", [])
+        return Response({
+            "text": body.get("rawText", ""),
+            "regions": regs,
+            "score": regs[0].get("recScore", 0.0) if regs else 0.0,
+        })
+
+
+class IdentityView(APIView):
+    """Build identity line: engine identity from ocr-service (status line parity)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        import requests
+        from django.conf import settings
+
+        try:
+            r = requests.get(settings.OCR_SERVICE_URL.rstrip("/") + "/health", timeout=10)
+            ident = r.json().get("identity", "?") if r.ok else "ocr unavailable"
+        except requests.RequestException:
+            ident = "ocr unavailable"
+        return Response({"identity": ident})
 
 
 def _csv_safe(value: str) -> str:
@@ -224,6 +376,7 @@ class DocumentExport(generics.RetrieveAPIView):
 
         doc = self.get_object()
         fmt = request.query_params.get("as", "json")  # NOTE: `format` is reserved by DRF formatters
+        labels = request.query_params.get("labels", "") in ("1", "true", "yes")
         rows = [
             {
                 "page_no": p.page_no,
@@ -231,6 +384,7 @@ class DocumentExport(generics.RetrieveAPIView):
                 "raw_text": p.raw_text,
                 "edited_text": p.edited_text,
                 "text": p.edited_text or p.raw_text,
+                "label": f"--- Page {p.page_no} ---" if labels else "",
             }
             for p in doc.pages.all()
         ]
@@ -242,7 +396,8 @@ class DocumentExport(generics.RetrieveAPIView):
             w = csv.writer(buf)
             w.writerow(["page_no", "status", "raw_text", "edited_text", "text"])
             for r in rows:
-                w.writerow([r["page_no"], r["status"]] + [_csv_safe(r[k]) for k in ("raw_text", "edited_text", "text")])
+                text = (r["label"] + "\n" if r["label"] else "") + r["text"]
+                w.writerow([r["page_no"], r["status"], _csv_safe(r["raw_text"]), _csv_safe(r["edited_text"]), _csv_safe(text)])
             resp = HttpResponse(buf.getvalue(), content_type="text/csv")
             resp["Content-Disposition"] = f'attachment; filename="{doc.filename}-export.csv"'
             return resp

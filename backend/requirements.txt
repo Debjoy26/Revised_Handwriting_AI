@@ -5,4 +5,5 @@ argon2-cffi>=23.1
 PyMuPDF>=1.24
 opencv-python-headless>=4.9
 numpy>=1.26
+pillow>=10.3
 requests>=2.31

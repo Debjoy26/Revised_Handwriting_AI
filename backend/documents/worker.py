@@ -43,10 +43,10 @@ def _run_locked(doc_id: str) -> None:
         p = Page.objects.get(pk=page.pk)
         if p.ocr_rev == p.prep_rev:
             continue  # already processed for the current prep
-        outcome, raw = _ocr_page(p)
+        outcome, raw, regions = _ocr_page(p)
         # Store only if no newer prep arrived mid-flight.
         updated = Page.objects.filter(pk=p.pk, prep_rev=p.prep_rev).update(
-            raw_text=raw, status=outcome, ocr_rev=p.prep_rev
+            raw_text=raw, status=outcome, regions=regions, ocr_rev=p.prep_rev
         )
         if not updated:
             log.info("discarded stale result for page %s", p.pk)
@@ -63,7 +63,7 @@ def _run_locked(doc_id: str) -> None:
 
 
 def _ocr_page(page) -> tuple:
-    """Returns (status, raw_text) for the page's CURRENT prep. No DB writes."""
+    """Returns (status, raw_text, regions) for the page's CURRENT prep. No DB writes."""
     from .working_image import render
 
     try:
@@ -79,12 +79,12 @@ def _ocr_page(page) -> tuple:
             timeout=180,
         )
         if r.status_code == 413:
-            return "failed", ""
+            return "failed", "", []
         r.raise_for_status()
         body = r.json()
         if body.get("outcome") == "recognized":
-            return "recognized", body.get("rawText", "")
-        return "no_text", ""
+            return "recognized", body.get("rawText", ""), body.get("regions", [])
+        return "no_text", "", []
     except Exception as e:
         log.warning("ocr page %s failed: %s", page.pk, e)
-        return "failed", ""
+        return "failed", "", []

@@ -61,6 +61,27 @@ async def ocr(image: UploadFile = File(...)):
     })
 
 
+@app.post("/ocr-line")
+async def ocr_line(image: UploadFile = File(...)):
+    """Recognizer-only on an image that is already a single text-line crop."""
+    data = await image.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="empty_image")
+    try:
+        from PIL import Image as PilImage
+        PilImage.open(io.BytesIO(data)).verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="image_unreadable")
+    try:
+        bgr = imageops.decode_apply_exif(data)
+        text, score = get_engine().recognize_line(bgr)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"recognition_failed: {type(e).__name__}")
+    return JSONResponse({"outcome": "recognized" if text else "no_text", "rawText": text, "score": score})
+
+
 def main() -> None:
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8001")))

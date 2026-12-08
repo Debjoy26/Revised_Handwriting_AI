@@ -4,9 +4,14 @@ from . import views
 urlpatterns = [
     path("documents/", views.DocumentListCreate.as_view()),
     path("documents/<uuid:pk>/", views.DocumentDetail.as_view()),
+    path("identity/", views.IdentityView.as_view()),
+    path("documents/<uuid:pk>/move/", views.DocumentMovePage.as_view()),
     path("documents/<uuid:pk>/delete/", views.DocumentDelete.as_view()),
     path("documents/<uuid:pk>/export/", views.DocumentExport.as_view()),
     path("pages/<uuid:pk>/", views.PageUpdate.as_view()),
+    path("pages/<uuid:pk>/delete/", views.PageDelete.as_view()),
+    path("pages/<uuid:pk>/recognize/", views.PageRecognize.as_view()),
     path("pages/<uuid:pk>/prep/", views.PagePrepUpdate.as_view()),
     path("pages/<uuid:pk>/working-image/", views.PageWorkingImage.as_view()),
+    path("pages/<uuid:pk>/regions/<int:idx>/crop/", views.PageRegionCrop.as_view()),
 ]

@@ -79,3 +79,38 @@ def render(image_bytes: bytes, prep: dict):
         raise ValueError("could not encode working image")
     h, w = bgr.shape[:2]
     return buf.tobytes(), w, h
+
+
+def crop_polygon(working_png: bytes, polygon) -> bytes:
+    """Perspective-crop one region quad out of a rendered working image (PNG bytes)."""
+    import numpy as np
+
+    arr = np.frombuffer(working_png, dtype=np.uint8)
+    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError("unreadable working image")
+    try:
+        quad = np.array([[float(x), float(y)] for x, y in polygon], dtype=np.float64)
+    except (TypeError, ValueError):
+        raise ValueError("bad polygon")
+    if quad.shape != (4, 2):
+        raise ValueError("polygon must have 4 points")
+
+    def norm(a, b):
+        return float(np.hypot(b[0] - a[0], b[1] - a[1]))
+
+    w = int(max(norm(quad[0], quad[1]), norm(quad[2], quad[3])))
+    h = int(max(norm(quad[0], quad[3]), norm(quad[1], quad[2])))
+    if w <= 0 or h <= 0:
+        raise ValueError("degenerate region")
+    rect = np.array([[0, 0], [w, 0], [w, h], [0, h]], dtype=np.float32)
+    m = cv2.getPerspectiveTransform(quad.astype(np.float32), rect)
+    warped = cv2.warpPerspective(
+        bgr, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+    )
+    if h / w >= 1.5:
+        warped = np.rot90(warped, k=1).copy()
+    ok, buf = cv2.imencode(".png", warped)
+    if not ok:
+        raise ValueError("could not encode crop")
+    return buf.tobytes()

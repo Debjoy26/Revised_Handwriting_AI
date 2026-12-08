@@ -75,9 +75,23 @@ export const updatePage = (id: string, edited_text: string) =>
 export const deleteDocument = (id: string) =>
   mut('/api/documents/' + encodeURIComponent(id) + '/delete/', { method: 'DELETE' });
 
-export async function downloadExport(id: string, fmt: 'json' | 'csv'): Promise<void> {
+export const deletePage = (id: string) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/delete/', { method: 'DELETE' });
+
+export const movePage = (docId: string, pageId: string, direction: 'up' | 'down') =>
+  mut('/api/documents/' + encodeURIComponent(docId) + '/move/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page_id: pageId, direction }) });
+
+export const recognizeRect = (id: string, kind: 'selection' | 'line', rect: number[]) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/recognize/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, rect }) });
+
+export const regionCropUrl = (id: string, idx: number) =>
+  API_BASE + '/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/crop/';
+
+export const getIdentity = () => get('/api/identity/');
+
+export async function downloadExport(id: string, fmt: 'json' | 'csv', labels = false): Promise<void> {
   const t = await csrfToken();
-  const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/export/?as=' + fmt,
+  const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/export/?as=' + fmt + (labels ? '&labels=1' : ''),
     { credentials: 'include', headers: { 'X-CSRFToken': t } });
   if (!res.ok) throw new Error('export ' + res.status);
   const blob = await res.blob();

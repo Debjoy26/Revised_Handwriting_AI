@@ -84,7 +84,7 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-function PageCard({ page, onPrep }: { page: any; onPrep: () => void }) {
+function PageCard({ page, docId, onPrep, onPages, onDirty }: { page: any; docId: string; onPrep: () => void; onPages: () => void; onDirty: (id: string, dirty: boolean) => void }) {
   const [text, setText] = useState(page.edited_text || '');
   const [saved, setSaved] = useState(false);
   const [err, setErr] = useState('');
@@ -92,24 +92,46 @@ function PageCard({ page, onPrep }: { page: any; onPrep: () => void }) {
   const [fine, setFine] = useState(0);
   const [cropMode, setCropMode] = useState(false);
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [selIdx, setSelIdx] = useState<number | null>(null);
+  const [selResult, setSelResult] = useState<any>(null);
+  const [nat, setNat] = useState({ w: 0, h: 0 });
   const imgRef = React.useRef<HTMLImageElement>(null);
+  const areaRef = React.useRef<HTMLTextAreaElement>(null);
   const prep = page.prep || {};
-  useEffect(() => { setText(page.edited_text || ''); setSaved(false); }, [page.id]);
+  const regions: any[] = page.regions || [];
+  useEffect(() => { setText(page.edited_text || ''); setSaved(false); setSelIdx(null); setSelResult(null); onDirty(page.id, false); }, [page.id]);
   useEffect(() => { setFine(Number(prep.fineDegrees || 0)); setRev((r) => r + 1); }, [JSON.stringify(prep)]);
+  function markDirty(v: string) { setText(v); setSaved(false); onDirty(page.id, true); }
   async function save() {
     setErr('');
     try {
       await api.updatePage(page.id, text);
       setSaved(true);
+      onDirty(page.id, false);
     } catch (e: any) {
       setErr(e.message);
     }
+  }
+  async function copyText(t: string) {
+    try {
+      await navigator.clipboard.writeText(t);
+    } catch (e: any) {
+      setErr('copy failed: ' + e.message);
+    }
+  }
+  function insertAtCaret(t: string) {
+    const el = areaRef.current;
+    if (!el) { markDirty(text + t); return; }
+    const s = el.selectionStart || 0, e = el.selectionEnd || 0;
+    markDirty(text.slice(0, s) + t + text.slice(e));
+    requestAnimationFrame(() => { el.focus(); el.selectionStart = el.selectionEnd = s + t.length; });
   }
   async function turn(dir: 1 | 3) {
     setErr('');
     try {
       const cur = Number(prep.quarterTurnsCw || 0);
       await api.updatePrep(page.id, { quarterTurnsCw: (cur + dir) % 4, fineDegrees: Number(prep.fineDegrees || 0) });
+      setSelIdx(null);
       onPrep();
     } catch (e: any) {
       if (!String(e.message).includes('409')) setErr(e.message);
@@ -119,6 +141,7 @@ function PageCard({ page, onPrep }: { page: any; onPrep: () => void }) {
     setErr('');
     try {
       await api.updatePrep(page.id, { fineDegrees: fine });
+      setSelIdx(null);
       onPrep();
     } catch (e: any) {
       if (!String(e.message).includes('409')) setErr(e.message);
@@ -129,6 +152,7 @@ function PageCard({ page, onPrep }: { page: any; onPrep: () => void }) {
     try {
       await api.updatePrep(page.id, { reset: true });
       setFine(0);
+      setSelIdx(null);
       onPrep();
     } catch (e: any) {
       if (!String(e.message).includes('409')) setErr(e.message);
@@ -141,47 +165,148 @@ function PageCard({ page, onPrep }: { page: any; onPrep: () => void }) {
     const sy = img.naturalHeight / r.height;
     return { x: Math.round((e.clientX - r.left) * sx), y: Math.round((e.clientY - r.top) * sy) };
   }
-  async function applyCrop() {
-    if (!drag) return;
+  function dragRect() {
+    if (!drag) return null;
     const x0 = Math.min(drag.x0, drag.x1), y0 = Math.min(drag.y0, drag.y1);
     const x1 = Math.max(drag.x0, drag.x1), y1 = Math.max(drag.y0, drag.y1);
-    if (x1 - x0 < 8 || y1 - y0 < 8) { setErr('drag a larger rectangle'); return; }
+    if (x1 - x0 < 8 || y1 - y0 < 8) return null;
+    return [x0, y0, x1, y1];
+  }
+  async function applyCrop() {
+    const r = dragRect();
+    if (!r) { setErr('drag a larger rectangle'); return; }
     setErr('');
     try {
-      await api.updatePrep(page.id, { crop: [x0, y0, x1, y1] });
+      await api.updatePrep(page.id, { crop: r });
       setDrag(null);
       setCropMode(false);
+      setSelIdx(null);
       onPrep();
     } catch (e: any) {
       if (!String(e.message).includes('409')) setErr(e.message);
     }
   }
+  async function recognize(kind: 'selection' | 'line') {
+    const r = dragRect();
+    if (!r) { setErr('drag a rectangle on the image first (Crop mode)'); return; }
+    setErr('');
+    setSelResult(null);
+    try {
+      const out = await api.recognizeRect(page.id, kind, r);
+      setSelResult({ kind, ...out });
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+  async function moveDir(dir: 'up' | 'down') {
+    setErr('');
+    try {
+      await api.movePage(docId, page.id, dir);
+    } catch (e: any) {
+      setErr(e.message);
+      return;
+    }
+    onPages();
+  }
+  async function removePage() {
+    if (!confirm('Remove page ' + page.page_no + '? This deletes it immediately.')) return;
+    setErr('');
+    try {
+      await api.deletePage(page.id);
+    } catch (e: any) {
+      setErr(e.message);
+      return;
+    }
+    onPages();
+  }
+  const sel = selIdx !== null ? regions[selIdx] : null;
   return (
     <div style={{ border: '1px solid #ccc', margin: '12px 0', padding: 12 }}>
       <p>Page {page.page_no} — {page.status} (turns {prep.quarterTurnsCw || 0}, straighten {Number(prep.fineDegrees || 0).toFixed(1)}°{prep.crop ? ', cropped' : ''})</p>
-      <img
-        ref={imgRef}
-        src={api.workingImageUrl(page.id, rev)}
-        alt={'page ' + page.page_no}
-        style={{ maxWidth: '100%', cursor: cropMode ? 'crosshair' : 'default' }}
-        onMouseDown={(e) => { if (cropMode) { const p = pos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); } }}
-        onMouseMove={(e) => { if (cropMode && drag && e.buttons === 1) { const p = pos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
-        onMouseUp={(e) => { if (cropMode && drag) { const p = pos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
-      />
+      <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%' }}>
+        <img
+          ref={imgRef}
+          src={api.workingImageUrl(page.id, rev)}
+          alt={'page ' + page.page_no}
+          style={{ maxWidth: '100%', display: 'block', cursor: cropMode ? 'crosshair' : 'default' }}
+          onLoad={(e) => setNat({ w: (e.target as HTMLImageElement).naturalWidth, h: (e.target as HTMLImageElement).naturalHeight })}
+          onMouseDown={(e) => { if (cropMode) { const p = pos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); } }}
+          onMouseMove={(e) => { if (cropMode && drag && e.buttons === 1) { const p = pos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onMouseUp={(e) => { if (cropMode && drag) { const p = pos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onClick={() => { if (!cropMode) setSelIdx(null); }}
+        />
+        {nat.w > 0 && (
+          <svg viewBox={`0 0 ${nat.w} ${nat.h}`} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+            {regions.map((rg: any, i: number) => (
+              <polygon
+                key={i}
+                points={rg.polygon.map((p: number[]) => p.join(',')).join(' ')}
+                fill={i === selIdx ? 'rgba(0,120,255,0.35)' : 'rgba(0,120,255,0.12)'}
+                stroke={i === selIdx ? '#005fcc' : '#0078ff'}
+                strokeWidth={Math.max(nat.w / 500, 2)}
+                style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+                onClick={(e) => { e.stopPropagation(); setSelIdx(i); }}
+              />
+            ))}
+          </svg>
+        )}
+      </div>
       <div>
         <button onClick={() => turn(3)}>Left</button>
         {' '}<button onClick={() => turn(1)}>Right</button>
         {' '}Straighten <input type="range" min={-10} max={10} step={0.5} value={fine} onChange={(e) => setFine(Number(e.target.value))} /> {fine.toFixed(1)}°
         {' '}<button onClick={applyStraighten}>Apply</button>
         {' '}<button onClick={() => { setCropMode(!cropMode); setDrag(null); }}>{cropMode ? 'Cancel crop' : 'Crop mode'}</button>
-        {cropMode && <button onClick={applyCrop} disabled={!drag}>Apply crop</button>}
+        {cropMode && <button onClick={applyCrop} disabled={!dragRect()}>Apply crop</button>}
         {' '}<button onClick={reset}>Reset working</button>
       </div>
-      {drag && <p>crop draft: [{drag.x0},{drag.y0}]–[{drag.x1},{drag.y1}] (working-image px)</p>}
+      {cropMode && (
+        <div>
+          <button onClick={() => recognize('selection')}>Recognize selection</button>
+          {' '}<button onClick={() => recognize('line')}>Recognize line</button>
+          {drag && <span> draft: [{dragRect()?.join(',')}] (working-image px)</span>}
+        </div>
+      )}
+      {selResult && (
+        <div style={{ background: '#eef4ff', padding: 8, marginTop: 8 }}>
+          <b>{selResult.kind === 'line' ? 'Line' : 'Selection'} result{selResult.score !== undefined ? ` (score ${Number(selResult.score).toFixed(3)})` : ''}:</b>
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{selResult.text || '(no text)'}</pre>
+          <button onClick={() => copyText(selResult.text)}>Copy result</button>
+          {' '}<button onClick={() => insertAtCaret(selResult.text)}>Insert at caret</button>
+        </div>
+      )}
+      {regions.length > 0 && (
+        <div>
+          <p><b>Regions ({regions.length}):</b></p>
+          <ul>
+            {regions.map((rg: any, i: number) => (
+              <li key={i}>
+                <button onClick={() => setSelIdx(i)} style={{ fontWeight: i === selIdx ? 'bold' : undefined }}>
+                  #{i + 1} {String(rg.text).slice(0, 40) || '(empty)'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {sel && (
+        <div style={{ background: '#f7f7f7', padding: 8 }}>
+          <p><b>Region #{(selIdx as number) + 1}</b> — det {Number(sel.detScore).toFixed(3)}, rec {Number(sel.recScore).toFixed(3)}</p>
+          <img src={api.regionCropUrl(page.id, selIdx as number)} alt="region crop" style={{ maxWidth: 320, border: '1px solid #999' }} />
+          <pre style={{ whiteSpace: 'pre-wrap' }}>{sel.text || '(empty)'}</pre>
+          <button onClick={() => copyText(sel.text)}>Copy region</button>
+          {' '}<button onClick={() => insertAtCaret(sel.text)}>Insert at caret</button>
+        </div>
+      )}
+      <div>
+        <button onClick={() => moveDir('up')}>▲</button>
+        {' '}<button onClick={() => moveDir('down')}>▼</button>
+        {' '}<button onClick={removePage}>Remove page</button>
+      </div>
       <p><b>Raw (read-only):</b></p>
       <pre style={{ whiteSpace: 'pre-wrap', background: '#f4f4f4', padding: 8 }}>{page.raw_text || '(no text recognized)'}</pre>
       <p><b>Edited:</b></p>
-      <textarea value={text} onChange={(e) => { setText(e.target.value); setSaved(false); }} rows={4} style={{ width: '100%' }} />
+      <textarea ref={areaRef} value={text} onChange={(e) => markDirty(e.target.value)} rows={4} style={{ width: '100%' }} />
       <button onClick={save}>Save edit</button>
       {saved && <span> saved</span>}
       {err && <p style={{ color: 'red' }}>{err}</p>}
@@ -192,6 +317,14 @@ function PageCard({ page, onPrep }: { page: any; onPrep: () => void }) {
 function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const [doc, setDoc] = useState<any>(null);
   const [err, setErr] = useState('');
+  const [labels, setLabels] = useState(false);
+  const [identity, setIdentity] = useState('');
+  const [dirty, setDirty] = useState<Record<string, boolean>>({});
+  const anyDirty = Object.values(dirty).some(Boolean);
+  useEffect(() => {
+    document.title = (doc ? doc.filename : 'Handwriting AI') + (anyDirty ? ' *' : '');
+    return () => { document.title = 'Handwriting AI'; };
+  }, [doc?.filename, anyDirty]);
   async function refresh(poll = false) {
     try {
       const d = await api.fetchDocument(id);
@@ -210,22 +343,36 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   }
   useEffect(() => {
     refresh();
+    api.getIdentity().then((r) => setIdentity(r.identity)).catch(() => {});
     return watch();
   }, [id]);
   async function onPrep() {
     const d = await refresh();
     if (d) watch();
   }
+  async function onPages() {
+    await refresh();
+  }
+  function onDirty(pid: string, d: boolean) {
+    setDirty((prev) => ({ ...prev, [pid]: d }));
+  }
   if (err) return <div><button onClick={onBack}>Back</button><p style={{ color: 'red' }}>{err}</p></div>;
   if (!doc) return <div>Loading…</div>;
-  const combined = (doc.pages || []).map((p: any) => p.edited_text || p.raw_text).join('\n');
+  const emptyPages = (doc.pages || []).filter((p: any) => !(p.edited_text || p.raw_text)).map((p: any) => p.page_no);
+  const combined = (doc.pages || []).map((p: any) => {
+    const t = p.edited_text || p.raw_text;
+    return (labels ? `--- Page ${p.page_no} ---\n` : '') + t;
+  }).join('\n');
   return (
     <div>
       <button onClick={onBack}>Back</button>
-      <h2>{doc.filename} [{doc.status}]</h2>
-      <button onClick={() => api.downloadExport(id, 'json')}>Export JSON</button>
-      {' '}<button onClick={() => api.downloadExport(id, 'csv')}>Export CSV</button>
-      {(doc.pages || []).map((p: any) => <PageCard key={p.id + JSON.stringify(p.prep)} page={p} onPrep={onPrep} />)}
+      <h2>{doc.filename}{anyDirty ? ' *' : ''} [{doc.status}]</h2>
+      {identity && <p style={{ color: '#555', fontSize: 12 }}>{identity}</p>}
+      <label><input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels (--- Page N ---)</label>
+      {' '}      <button onClick={() => api.downloadExport(id, 'json', labels)}>Export JSON</button>
+      {' '}<button onClick={() => api.downloadExport(id, 'csv', labels)}>Export CSV</button>
+      {emptyPages.length > 0 && <p style={{ color: '#a60' }}>Warning: pages {emptyPages.join(', ')} contribute empty text.</p>}
+      {(doc.pages || []).map((p: any) => <PageCard key={p.id + JSON.stringify(p.prep)} page={{ ...p, document: doc.id }} docId={doc.id} onPrep={onPrep} onPages={onPages} onDirty={onDirty} />)}
       <p><b>Combined:</b></p>
       <pre style={{ whiteSpace: 'pre-wrap', background: '#f4f4f4', padding: 8 }}>{combined || '(empty)'}</pre>
     </div>
