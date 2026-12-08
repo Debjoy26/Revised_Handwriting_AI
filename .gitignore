@@ -1,6 +1,7 @@
 # Gradle build outputs and caches.
 .gradle/
 build/
+bin/
 # Pinned model binaries + pairing configs (reproduced by tools/download-models.sh).
 models/*.onnx
 models/*.yml
