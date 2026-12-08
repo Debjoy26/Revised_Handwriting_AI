@@ -8,6 +8,7 @@ from django.contrib.auth.models import User
 from rest_framework import generics, permissions, serializers
 
 from .models import Document, Page
+from .worker import enqueue_document
 
 
 class PageSerializer(serializers.ModelSerializer):
@@ -24,6 +25,7 @@ class DocumentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Document
         fields = ["id", "filename", "kind", "status", "error", "pages", "combined_text"]
+        read_only_fields = ["id", "filename", "kind", "status", "error"]
 
     def get_combined_text(self, obj: Document) -> str:
         return "\n".join(p.edited_text or p.raw_text for p in obj.pages.all())
@@ -57,11 +59,16 @@ class DocumentListCreate(generics.ListCreateAPIView):
             if f.size > settings.MAX_IMAGE_BYTES:
                 raise serializers.ValidationError(f"image too large: {f.name}")
         doc = serializer.save(owner=self.request.user, filename=first.name, kind=kind)
-        if kind == "pdf":
-            self._ingest_pdf(doc, first)
-        else:
-            self._ingest_images(doc, files)
-        # TODO: enqueue ocr-service jobs per page (DB-polled thread in M1)
+        try:
+            if kind == "pdf":
+                self._ingest_pdf(doc, first)
+            else:
+                self._ingest_images(doc, files)
+        except ValueError as e:
+            doc.status, doc.error = "failed", str(e)
+            doc.save(update_fields=["status", "error"])
+            raise serializers.ValidationError(str(e))
+        enqueue_document(doc.pk)
 
     def _ingest_images(self, doc: Document, files) -> None:
         from django.core.files.base import ContentFile
