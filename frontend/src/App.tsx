@@ -284,7 +284,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
                 fill={i === selIdx ? 'rgba(0,120,255,0.35)' : 'rgba(0,120,255,0.12)'}
                 stroke={i === selIdx ? '#005fcc' : '#0078ff'}
                 strokeWidth={Math.max(nat.w / 500, 2)}
-                style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+                style={{ pointerEvents: cropMode ? 'none' : 'auto', cursor: cropMode ? 'crosshair' : 'pointer' }}
                 onClick={(e) => { e.stopPropagation(); setSelIdx(i); }}
               />
             ))}
