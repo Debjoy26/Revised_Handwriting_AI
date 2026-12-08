@@ -3,6 +3,8 @@ import uuid
 
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework import permissions, serializers, views
 from rest_framework.response import Response
 
@@ -55,4 +57,12 @@ class LoginView(views.APIView):
 class LogoutView(views.APIView):
     def post(self, request):
         logout(request)
+        return Response({"ok": True})
+
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
+class CsrfView(views.APIView):
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
         return Response({"ok": True})

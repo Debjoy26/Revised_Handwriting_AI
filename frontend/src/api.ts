@@ -1,16 +1,76 @@
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || '';
 
+function getCookie(name: string): string {
+  const m = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
+  return m ? decodeURIComponent(m[2]) : '';
+}
+
+async function csrfToken(): Promise<string> {
+  let t = getCookie('csrftoken');
+  if (!t) {
+    await fetch(API_BASE + '/api/csrf/', { credentials: 'include' });
+    t = getCookie('csrftoken');
+  }
+  return t;
+}
+
+async function mut(path: string, init: RequestInit = {}): Promise<any> {
+  const t = await csrfToken();
+  const res = await fetch(API_BASE + path, {
+    ...init,
+    credentials: 'include',
+    headers: { 'X-CSRFToken': t, ...(init.headers || {}) },
+  });
+  if (!res.ok) throw new Error(path + ' ' + res.status);
+  const ct = res.headers.get('content-type') || '';
+  return ct.includes('json') ? res.json() : res.text();
+}
+
+async function get(path: string): Promise<any> {
+  const res = await fetch(API_BASE + path, { credentials: 'include' });
+  if (res.status === 403) throw new Error('forbidden — please log in again');
+  if (!res.ok) throw new Error(path + ' ' + res.status);
+  return res.json();
+}
+
+export const apiBase = API_BASE;
+export const imageUrl = (p: string) => (p.startsWith('http') ? p : API_BASE + p);
+
+export const signup = (u: string, p: string) =>
+  mut('/api/signup/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });
+export const login = (u: string, p: string) =>
+  mut('/api/login/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });
+export const logout = () => mut('/api/logout/', { method: 'POST' });
+
+export const listDocuments = () => get('/api/documents/');
+
 export async function uploadDocument(files: File[]): Promise<string> {
+  const t = await csrfToken();
   const fd = new FormData();
   for (const f of files) fd.append('files', f, f.name);
-  const res = await fetch(API_BASE + '/api/documents/', { method: 'POST', body: fd, credentials: 'include' });
+  const res = await fetch(API_BASE + '/api/documents/', { method: 'POST', body: fd, credentials: 'include', headers: { 'X-CSRFToken': t } });
   if (!res.ok) throw new Error('upload ' + res.status);
   const data = await res.json();
   return data.id as string;
 }
 
-export async function fetchDocument(id: string): Promise<any> {
-  const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/', { credentials: 'include' });
-  if (!res.ok) throw new Error('fetch ' + res.status);
-  return res.json();
+export const fetchDocument = (id: string) => get('/api/documents/' + encodeURIComponent(id) + '/');
+
+export const updatePage = (id: string, edited_text: string) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ edited_text }) });
+
+export const deleteDocument = (id: string) =>
+  mut('/api/documents/' + encodeURIComponent(id) + '/delete/', { method: 'DELETE' });
+
+export async function downloadExport(id: string, fmt: 'json' | 'csv'): Promise<void> {
+  const t = await csrfToken();
+  const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/export/?as=' + fmt,
+    { credentials: 'include', headers: { 'X-CSRFToken': t } });
+  if (!res.ok) throw new Error('export ' + res.status);
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'document-' + id.slice(0, 8) + '.' + fmt;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }

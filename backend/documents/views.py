@@ -14,8 +14,8 @@ from .worker import enqueue_document
 class PageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Page
-        fields = ["id", "page_no", "raw_text", "edited_text", "status"]
-        read_only_fields = ["id", "page_no", "raw_text", "status"]
+        fields = ["id", "page_no", "image", "raw_text", "edited_text", "status"]
+        read_only_fields = ["id", "page_no", "image", "raw_text", "status"]
 
 
 class DocumentSerializer(serializers.ModelSerializer):
@@ -110,3 +110,54 @@ class PageUpdate(generics.UpdateAPIView):
 
     def get_queryset(self):
         return Page.objects.filter(document__owner=self.request.user)
+
+
+class DocumentDelete(generics.DestroyAPIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Document.objects.filter(owner=self.request.user)
+
+
+def _csv_safe(value: str) -> str:
+    # Formula guard for spreadsheet import: neutralize leading =,+,-,@,tab,CR.
+    if value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+class DocumentExport(generics.RetrieveAPIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = DocumentSerializer
+
+    def get_queryset(self):
+        return Document.objects.filter(owner=self.request.user).prefetch_related("pages")
+
+    def retrieve(self, request, *args, **kwargs):
+        from django.http import HttpResponse, JsonResponse
+
+        doc = self.get_object()
+        fmt = request.query_params.get("as", "json")  # NOTE: `format` is reserved by DRF formatters
+        rows = [
+            {
+                "page_no": p.page_no,
+                "status": p.status,
+                "raw_text": p.raw_text,
+                "edited_text": p.edited_text,
+                "text": p.edited_text or p.raw_text,
+            }
+            for p in doc.pages.all()
+        ]
+        if fmt == "csv":
+            import csv
+            import io
+
+            buf = io.StringIO(newline="")
+            w = csv.writer(buf)
+            w.writerow(["page_no", "status", "raw_text", "edited_text", "text"])
+            for r in rows:
+                w.writerow([r["page_no"], r["status"]] + [_csv_safe(r[k]) for k in ("raw_text", "edited_text", "text")])
+            resp = HttpResponse(buf.getvalue(), content_type="text/csv")
+            resp["Content-Disposition"] = f'attachment; filename="{doc.filename}-export.csv"'
+            return resp
+        return JsonResponse({"id": str(doc.id), "filename": doc.filename, "pages": rows})
