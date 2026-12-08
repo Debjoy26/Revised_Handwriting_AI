@@ -35,6 +35,19 @@ async function get(path: string): Promise<any> {
 
 export const apiBase = API_BASE;
 export const imageUrl = (p: string) => (p.startsWith('http') ? p : API_BASE + p);
+export const workingImageUrl = (id: string, rev: number = 0) =>
+  API_BASE + '/api/pages/' + encodeURIComponent(id) + '/working-image/?r=' + rev;
+
+export async function updatePrep(id: string, body: any): Promise<any> {
+  try {
+    return await mut('/api/pages/' + encodeURIComponent(id) + '/prep/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (e: any) {
+    if (String(e.message).includes('409') && confirm('Preparation change discards this page\u2019s results. The transcript keeps your edits. Continue?')) {
+      return mut('/api/pages/' + encodeURIComponent(id) + '/prep/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) });
+    }
+    throw e;
+  }
+}
 
 export const signup = (u: string, p: string) =>
   mut('/api/signup/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });

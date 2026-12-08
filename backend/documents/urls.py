@@ -7,4 +7,6 @@ urlpatterns = [
     path("documents/<uuid:pk>/delete/", views.DocumentDelete.as_view()),
     path("documents/<uuid:pk>/export/", views.DocumentExport.as_view()),
     path("pages/<uuid:pk>/", views.PageUpdate.as_view()),
+    path("pages/<uuid:pk>/prep/", views.PagePrepUpdate.as_view()),
+    path("pages/<uuid:pk>/working-image/", views.PageWorkingImage.as_view()),
 ]

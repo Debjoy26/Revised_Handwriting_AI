@@ -65,7 +65,16 @@ Frontend multi-image + one PDF picker. Backend magic sniff + header dims first. 
 v1 DB-polled thread (no Celery). `Document(processing/ready/failed) -> Page(queued/recognized/no_text/failed, raw_text)`. Upload returns `processing`; poll `GET /api/documents/:id/`.
 Endpoints: `POST /api/signup|login|logout`, `POST /api/documents/`, `GET /api/documents/`, `GET /api/documents/:id/`, `PATCH /api/pages/:id/` (edited_text only).
 `ocr-service`: `GET /health`, `POST /ocr`. Single slot, `503 busy`.
-UI: Login/Signup, Upload, Document (images + Raw readonly + Edited + combined copy), `/admin/`.
+UI: Login/Signup, Upload, Document (images + Raw readonly + Edited + combined copy + per-page prep tools), `/admin/`.
+
+## 6b. Image preparation (per page, mirrors desktop WorkingImage)
+
+Turns (90° L/R) → straighten (±10° bicubic, white fill) → crop, rebuilt from the
+stored original on every read. A turn/straighten clears any crop; any prep change
+clears that page's raw text and re-queues OCR (409 + explicit confirm when the
+page has edits; edits themselves are preserved). Rapid prep changes are safe:
+`Page.prep_rev` bumps per change, `Page.ocr_rev` records what was processed,
+and stale results are discarded instead of last-writer-wins (web JobTicket).
 
 ## 7. Phases
 

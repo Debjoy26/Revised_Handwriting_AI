@@ -6,6 +6,7 @@ import pymupdf  # PyMuPDF (note: `import fitz` is deprecated upstream)
 from django.conf import settings
 from django.contrib.auth.models import User
 from rest_framework import generics, permissions, serializers
+from rest_framework.response import Response
 
 from .models import Document, Page
 from .worker import enqueue_document
@@ -14,8 +15,8 @@ from .worker import enqueue_document
 class PageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Page
-        fields = ["id", "page_no", "image", "raw_text", "edited_text", "status"]
-        read_only_fields = ["id", "page_no", "image", "raw_text", "status"]
+        fields = ["id", "page_no", "image", "raw_text", "edited_text", "status", "prep"]
+        read_only_fields = ["id", "page_no", "image", "raw_text", "status", "prep"]
 
 
 class DocumentSerializer(serializers.ModelSerializer):
@@ -115,6 +116,86 @@ class PageUpdate(generics.UpdateAPIView):
 
     def get_queryset(self):
         return Page.objects.filter(document__owner=self.request.user)
+
+
+class PagePrepUpdate(generics.UpdateAPIView):
+    """Change working-image prep (turns/straighten/crop) or reset it.
+
+    A prep change clears raw_text and re-queues OCR. If the page has edits
+    and `confirm` is not true, answers 409 so the UI can ask first.
+    A turn or straighten always clears any crop (its rect belonged to the
+    previous frame), mirroring the desktop rule.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = PageSerializer
+    http_method_names = ["patch"]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def update(self, request, *args, **kwargs):
+        from .working_image import normalize_prep
+
+        page = self.get_object()
+        data = request.data or {}
+        if data.get("reset"):
+            new_prep = {"quarterTurnsCw": 0, "fineDegrees": 0.0, "crop": None}
+            turns_changed = True
+        else:
+            try:
+                new_prep = normalize_prep({
+                    "quarterTurnsCw": data.get("quarterTurnsCw", (page.prep or {}).get("quarterTurnsCw", 0)),
+                    "fineDegrees": data.get("fineDegrees", (page.prep or {}).get("fineDegrees", 0.0)),
+                    "crop": data.get("crop", (page.prep or {}).get("crop")),
+                })
+            except ValueError as e:
+                raise serializers.ValidationError(str(e))
+            old = page.prep or {}
+            turns_changed = (
+                new_prep["quarterTurnsCw"] != old.get("quarterTurnsCw", 0)
+                or new_prep["fineDegrees"] != old.get("fineDegrees", 0.0)
+            )
+            if turns_changed:
+                new_prep["crop"] = None  # crop rect belonged to the previous frame
+        if page.edited_text and not data.get("confirm"):
+            return Response(
+                {"detail": "page has edits; confirm to discard results", "code": "confirm_overwrite"},
+                status=409,
+            )
+        page.prep = new_prep
+        page.prep_rev = (page.prep_rev or 0) + 1
+        page.raw_text = ""
+        page.status = "queued"
+        page.save(update_fields=["prep", "prep_rev", "raw_text", "status"])
+        page.document.status = "processing"
+        page.document.error = ""
+        page.document.save(update_fields=["status", "error"])
+        enqueue_document(page.document_id)
+        return Response(self.get_serializer(page).data)
+
+
+class PageWorkingImage(generics.RetrieveAPIView):
+    """The rendered working image (original + turns/straighten/crop) as PNG."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def retrieve(self, request, *args, **kwargs):
+        from django.http import HttpResponse
+
+        from .working_image import render
+
+        page = self.get_object()
+        with page.image.open("rb") as f:
+            data = f.read()
+        try:
+            png, _, _ = render(data, page.prep or {})
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        return HttpResponse(png, content_type="image/png")
 
 
 class DocumentDelete(generics.DestroyAPIView):

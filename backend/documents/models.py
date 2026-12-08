@@ -29,6 +29,12 @@ class Page(models.Model):
     raw_text = models.TextField(blank=True, default="")
     edited_text = models.TextField(blank=True, default="")
     status = models.CharField(max_length=16, default="queued")
+    prep = models.JSONField(default=dict, blank=True)
+    # Stale-result guard (web JobTicket): prep_rev bumps on every prep change;
+    # ocr_rev records which revision was last processed. A result is stored
+    # only if the revision is still current.
+    prep_rev = models.PositiveIntegerField(default=0)
+    ocr_rev = models.IntegerField(default=-1)
 
     class Meta:
         ordering = ["page_no"]
