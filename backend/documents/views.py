@@ -86,7 +86,12 @@ class DocumentListCreate(generics.ListCreateAPIView):
             if pdf.page_count > settings.MAX_PDF_PAGES:
                 raise ValueError("too many pages")
             for i, pg in enumerate(pdf, start=1):
-                pix = pg.get_pixmap(dpi=300)
+                # Bound memory/time: render so the page is at most ~8 MP
+                # (min 72, max 300 DPI). The engine downsamples internally
+                # from there (detector caps the long side at 4000 px).
+                area_pt = max(pg.rect.width * pg.rect.height, 1.0)
+                dpi = int(min(300.0, max(72.0, 72.0 * (8_000_000 / area_pt) ** 0.5)))
+                pix = pg.get_pixmap(dpi=dpi)
                 img = pix.tobytes("png")
                 page = Page(document=doc, page_no=i, status="queued")
                 page.image.save(f"page-{i:03d}.png", ContentFile(img))

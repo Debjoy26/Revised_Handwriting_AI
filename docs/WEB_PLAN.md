@@ -58,7 +58,7 @@ Users: `username + password` (argon2), session cookie. Superuser `createsuperuse
 
 ## 5. Uploads: whole PDF + multiple pages
 
-Frontend multi-image + one PDF picker. Backend magic sniff + header dims first. Caps v1: image 5 MiB, PDF 32 MiB / 50 pages, 2 MP/page, 4096 px/side. PDF via `PyMuPDF` 300 DPI render, reject encrypted/JS/embedded/launch-action. One page = one OCR job. Private storage, never public.
+Frontend multi-image + one PDF picker. Backend magic sniff + header dims first. Caps v1: image 5 MiB, PDF 32 MiB / 50 pages, 2 MP/page, 4096 px/side. PDF via `PyMuPDF` render (72–300 DPI, capped so a page is ≤ ~8 MP), reject encrypted/JS/embedded/launch-action. One page = one OCR job. Private storage, never public.
 
 ## 6. Jobs + API + UI
 
