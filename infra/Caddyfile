@@ -1,0 +1,5 @@
+# VPS API front door (frontend is on Hostinger cloud, not here).
+# Replace {$API_DOMAIN} with the VPS API hostname.
+{$API_DOMAIN} {
+	reverse_proxy 127.0.0.1:8000
+}

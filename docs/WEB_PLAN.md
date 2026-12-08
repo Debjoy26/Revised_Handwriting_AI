@@ -1,0 +1,84 @@
+# Web plan — React + Django, non-monolithic (active)
+
+> Supersedes the JavaFX desktop flow for new work. Java desktop + `engine/` + `ocr-api/` (Jetty) are frozen as the measurement oracle. New runtime is web-only. No Ollama, no Mirage.
+
+## 1. Final structure
+
+```
+Revised_Handwriting_AI/
+  frontend/               React+TS Vite (Hostinger cloud static)
+    src/                  App.tsx (upload+poll), api.ts (VITE_API_BASE), main.tsx
+    index.html, vite.config.ts, tsconfig.json, package.json, .env.example
+  backend/                Django+DRF (Hostinger VPS)
+    config/               settings.py (argon2, CORS/CSRF split, caps), urls.py
+    accounts/             models.py (Profile+tenant), apps.py, migrations/
+    documents/            models.py (Document/Page), views.py (PDF+images),
+                          urls.py, admin.py (superuser all, raw readonly)
+    manage.py, requirements.txt, Dockerfile, .env.example
+  ocr-service/            Python ORT+cv2 (PP-OCRv6_small candidate)
+    ocr/pipeline.py       736/4000, 0.2/0.45/1.4 SLOW, 48x320, 18710, drop 0.5
+    app.py                GET /health, POST /ocr
+    cli.py                M0 entry
+    requirements.txt, Dockerfile
+  shared/                 job_schema.json + contract ref (ocr-api/openapi.yaml)
+  models/                 SAME det/rec.onnx+yml+checksums (ro mount, untouched)
+  eval/                   SAME fixtures + cases.tsv (regression gate)
+  infra/                  compose.vps.yaml, Caddyfile (API-only), CLOUD.md
+  docs/WEB_PLAN.md        this plan
+```
+
+Boundaries: `frontend -> backend API only`. `backend -> ocr-service via HTTP/queue only`. `ocr-service` never touches DB/auth. Models read-only.
+
+Deploy split: **backend on Hostinger VPS, frontend on Hostinger cloud.**
+VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models ro). Cloud: `VITE_API_BASE=https://<vps-api> npm run build` → upload `frontend/dist/`. See `infra/CLOUD.md`.
+
+## 2. What remains same as before
+
+* Models: `det.onnx 9.8MB + rec.onnx 21MB`, pins `28fe5895 / b8f84f0b`, `checksums.sha256`. No retrain.
+* Pipeline rules: 736/min, 4000 max, 0.2/0.45/1.4 SLOW, bicubic + rot90≥1.5, 48×320, 18710 (space 18709), drop 0.5, tilt-aware order, EXIF applied, BGR.
+* Truth rules: Raw immutable, Edited separate, recognized-empty vs unrecognized distinct, no auto-correct, accepted-only export.
+* Contracts: `recognized/no_text/busy/413` semantics; 5MiB image / 2MP / 4096px caps.
+* Eval: `print-900x500` exact, `handwriting-test.jpg` regression, CER/WER method, `tools/xcheck/` oracle.
+* Old Java tree frozen on disk as oracle — nothing deleted.
+
+## 3. Reuse map (old work in webflow)
+
+| Old | New use |
+|---|---|
+| `models/` pins | Mounted unchanged into `ocr-service`. Candidate until P1 GO. |
+| `engine/` + `docs/ENGINE.md §2` | Ported 1:1 to `ocr-service/ocr/`. Parity vs `boundary-baseline-public.txt` required. Day-1 bridge: Java `OcrEngine` as sidecar until Python parity passes. |
+| `.nbai` `ProjectData/PageData` | `Document/Page` tables. Same states. |
+| `ocr-api/openapi.yaml` | Internal `backend <-> ocr-service` codes. Frontend uses `/api/documents/` with same semantics. |
+| `eval/` + CER/WER | Regression gate incl. PDF-rendered delta. |
+| SCOWL `en-US/GB/CA` | Later `backend/spelling/` Python port, suggestion-only. Not in v1. Panel later in `frontend/src/spelling/`. `ocr-service/` never depends on it. |
+
+## 4. Auth (simple)
+
+Users: `username + password` (argon2), session cookie. Superuser `createsuperuser` sees all in `/admin/` (Document/Page, raw readonly). App scoped by `tenant_id`; admin bypass audited. No invites/OIDC/TOTP in v1.
+
+## 5. Uploads: whole PDF + multiple pages
+
+Frontend multi-image + one PDF picker. Backend magic sniff + header dims first. Caps v1: image 5 MiB, PDF 32 MiB / 50 pages, 2 MP/page, 4096 px/side. PDF via `PyMuPDF` 300 DPI render, reject encrypted/JS/embedded/launch-action. One page = one OCR job. Private storage, never public.
+
+## 6. Jobs + API + UI
+
+v1 DB-polled thread (no Celery). `Document(processing/ready/failed) -> Page(queued/recognized/no_text/failed, raw_text)`. Upload returns `processing`; poll `GET /api/documents/:id/`.
+Endpoints: `POST /api/signup|login|logout`, `POST /api/documents/`, `GET /api/documents/`, `GET /api/documents/:id/`, `PATCH /api/pages/:id/` (edited_text only).
+`ocr-service`: `GET /health`, `POST /ocr`. Single slot, `503 busy`.
+UI: Login/Signup, Upload, Document (images + Raw readonly + Edited + combined copy), `/admin/`.
+
+## 7. Phases
+
+* **P0 Setup — done:** scaffolds verified (frontend build pass, backend check+migrate pass, ocr health+400 pass).
+* **P1 Parity:** real inference in `ocr-service`, print exact, handwriting tracked, PDF-render delta in range. GO/NO-GO.
+* **P2 Backend:** auth + admin + uploads + per-page jobs wired (sidecar → Python).
+* **P3 Frontend:** history, 409 stale-save, batch progress, accepted-only CSV/JSON export, deletion.
+* **P4 Ship:** 10-PDF test, VPS compose + TLS + backup, cloud dist, push to `Debjoy26/Revised_Handwriting_AI`.
+
+## 8. What dies
+
+JavaFX UI, `install.sh/cmd`, `dist*/package*`, `.deb/.exe`, `container-proof`, `android-proof` runtime claim. History + oracle only.
+
+## 9. Frameworks verified (P0)
+
+Frontend `npm install` (68 pkgs) + `npm run build` (143KB JS). Backend venv Django 5.2 + `check` 0 issues + `migrate` applied. OCR venv FastAPI + `health ok` + empty→400 + `cli.py` runs.

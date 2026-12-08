@@ -1,0 +1,15 @@
+# Backend (Django+DRF)
+
+New non-monolithic API. Existing Java desktop is untouched.
+
+```sh
+cd backend
+python -m venv .venv && .venv/bin/activate  # windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python manage.py migrate
+python manage.py createsuperuser   # superuser sees everything in /admin/
+python manage.py runserver         # :8000, frontend proxies /api here
+```
+
+Env: `OCR_SERVICE_URL=http://127.0.0.1:8001` (Day-1: Java sidecar, later: `ocr-service/`).
+Caps: image 5MiB, PDF 32MiB / 50 pages (see `config/settings.py`).

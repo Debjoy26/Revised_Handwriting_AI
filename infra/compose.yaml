@@ -1,0 +1,26 @@
+services:
+  backend:
+    build: ../backend
+    environment:
+      - OCR_SERVICE_URL=http://ocr-service:8001
+    volumes:
+      - ../models:/models:ro
+      - webdata:/data
+    depends_on:
+      - ocr-service
+  ocr-service:
+    build: ../ocr-service
+    environment:
+      - MODELS_DIR=/models
+    volumes:
+      - ../models:/models:ro
+  caddy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../frontend/dist:/srv/frontend:ro
+volumes:
+  webdata: {}

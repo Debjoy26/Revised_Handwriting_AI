@@ -45,3 +45,14 @@ secrets/
 .vscode/
 *.swp
 .DS_Store
+
+# New web stack (non-monolithic, local only).
+frontend/node_modules/
+frontend/dist/
+backend/.venv/
+backend/db.sqlite3
+backend/media/
+ocr-service/.venv/
+__pycache__/
+*.pyc
+.venv/
