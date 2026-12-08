@@ -7,6 +7,7 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/", include("accounts.urls")),
     path("api/", include("documents.urls")),
+    path("api/", include("spelling.urls")),
 ]
 
 if settings.DEBUG:

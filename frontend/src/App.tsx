@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as api from './api';
+import { SpellingPanel, SpellingPrefs } from './Spelling';
 
 type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string };
 
@@ -84,8 +85,9 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-function PageCard({ page, docId, onPrep, onPages, onDirty }: { page: any; docId: string; onPrep: () => void; onPages: () => void; onDirty: (id: string, dirty: boolean) => void }) {
+function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }: { page: any; docId: string; onPrep: () => void; onPages: () => void; onDirty: (id: string, dirty: boolean) => void; spellLang: string; spellOn: boolean }) {
   const [text, setText] = useState(page.edited_text || '');
+  const [textRev, setTextRev] = useState(0);
   const [saved, setSaved] = useState(false);
   const [err, setErr] = useState('');
   const [rev, setRev] = useState(0);
@@ -107,6 +109,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty }: { page: any; docId:
     try {
       await api.updatePage(page.id, text);
       setSaved(true);
+      setTextRev((r) => r + 1);
       onDirty(page.id, false);
     } catch (e: any) {
       setErr(e.message);
@@ -118,6 +121,20 @@ function PageCard({ page, docId, onPrep, onPages, onDirty }: { page: any; docId:
     } catch (e: any) {
       setErr('copy failed: ' + e.message);
     }
+  }
+  function safeReplace(start: number, end: number, token: string, rep: string) {
+    // Client-side SafeReplace: range must hold exactly the flagged token.
+    if (text.slice(start, end) !== token) return;
+    markDirty(text.slice(0, start) + rep + text.slice(end));
+    setTextRev((r) => r + 1);
+    setSelIdx(null);
+  }
+  function selectRange(start: number, end: number) {
+    const el = areaRef.current;
+    if (!el) return;
+    el.focus();
+    el.selectionStart = start;
+    el.selectionEnd = end;
   }
   function insertAtCaret(t: string) {
     const el = areaRef.current;
@@ -310,6 +327,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty }: { page: any; docId:
       <button onClick={save}>Save edit</button>
       {saved && <span> saved</span>}
       {err && <p style={{ color: 'red' }}>{err}</p>}
+      <SpellingPanel text={text} textRev={textRev} lang={spellLang} enabled={spellOn} onReplace={safeReplace} onSelect={selectRange} />
     </div>
   );
 }
@@ -320,6 +338,9 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const [labels, setLabels] = useState(false);
   const [identity, setIdentity] = useState('');
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
+  const [spellLang, setSpellLang] = useState('en-US');
+  const [spellOn, setSpellOn] = useState(true);
+  const [spellTick, setSpellTick] = useState(0);
   const anyDirty = Object.values(dirty).some(Boolean);
   useEffect(() => {
     document.title = (doc ? doc.filename : 'Handwriting AI') + (anyDirty ? ' *' : '');
@@ -344,6 +365,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   useEffect(() => {
     refresh();
     api.getIdentity().then((r) => setIdentity(r.identity)).catch(() => {});
+    api.getMe().then((m) => { setSpellLang(m.spelling_lang); setSpellOn(m.spelling_enabled); }).catch(() => {});
     return watch();
   }, [id]);
   async function onPrep() {
@@ -372,7 +394,8 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       {' '}      <button onClick={() => api.downloadExport(id, 'json', labels)}>Export JSON</button>
       {' '}<button onClick={() => api.downloadExport(id, 'csv', labels)}>Export CSV</button>
       {emptyPages.length > 0 && <p style={{ color: '#a60' }}>Warning: pages {emptyPages.join(', ')} contribute empty text.</p>}
-      {(doc.pages || []).map((p: any) => <PageCard key={p.id + JSON.stringify(p.prep)} page={{ ...p, document: doc.id }} docId={doc.id} onPrep={onPrep} onPages={onPages} onDirty={onDirty} />)}
+      {(doc.pages || []).map((p: any) => <PageCard key={p.id + JSON.stringify(p.prep) + spellTick} page={{ ...p, document: doc.id }} docId={doc.id} onPrep={onPrep} onPages={onPages} onDirty={onDirty} spellLang={spellLang} spellOn={spellOn} />)}
+      <SpellingPrefs lang={spellLang} enabled={spellOn} onChange={async () => { try { const m = await api.getMe(); setSpellLang(m.spelling_lang); setSpellOn(m.spelling_enabled); setSpellTick((t) => t + 1); } catch { /* ignore */ } }} />
       <p><b>Combined:</b></p>
       <pre style={{ whiteSpace: 'pre-wrap', background: '#f4f4f4', padding: 8 }}>{combined || '(empty)'}</pre>
     </div>

@@ -60,6 +60,28 @@ class LogoutView(views.APIView):
         return Response({"ok": True})
 
 
+class MeView(views.APIView):
+    def get(self, request):
+        p = request.user.profile
+        return Response({
+            "username": request.user.username,
+            "spelling_enabled": p.spelling_enabled,
+            "spelling_lang": p.spelling_lang,
+        })
+
+    def patch(self, request):
+        p = request.user.profile
+        if "spelling_enabled" in request.data:
+            p.spelling_enabled = bool(request.data["spelling_enabled"])
+        lang = request.data.get("spelling_lang")
+        if lang is not None:
+            if lang not in ("en-US", "en-GB", "en-CA"):
+                return Response({"detail": "unsupported variant"}, status=400)
+            p.spelling_lang = lang
+        p.save(update_fields=["spelling_enabled", "spelling_lang"])
+        return Response({"spelling_enabled": p.spelling_enabled, "spelling_lang": p.spelling_lang})
+
+
 @method_decorator(ensure_csrf_cookie, name="dispatch")
 class CsrfView(views.APIView):
     permission_classes = [permissions.AllowAny]

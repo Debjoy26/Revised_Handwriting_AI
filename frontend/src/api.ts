@@ -89,6 +89,22 @@ export const regionCropUrl = (id: string, idx: number) =>
 
 export const getIdentity = () => get('/api/identity/');
 
+export const spellingCheck = (text: string, language: string) =>
+  mut('/api/spelling/check/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, language }) });
+
+export const spellingSuggest = (token: string, language: string, max = 8) =>
+  get('/api/spelling/suggest/?token=' + encodeURIComponent(token) + '&language=' + encodeURIComponent(language) + '&max=' + max);
+
+export const spellingWords = () => get('/api/spelling/words/');
+export const spellingAddWord = (word: string) =>
+  mut('/api/spelling/words/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ word }) });
+export const spellingRemoveWord = (word: string) =>
+  mut('/api/spelling/words/', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ word }) });
+
+export const getMe = () => get('/api/me/');
+export const patchMe = (body: any) =>
+  mut('/api/me/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
 export async function downloadExport(id: string, fmt: 'json' | 'csv', labels = false): Promise<void> {
   const t = await csrfToken();
   const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/export/?as=' + fmt + (labels ? '&labels=1' : ''),

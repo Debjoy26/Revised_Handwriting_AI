@@ -1,0 +1,226 @@
+"""Text scanning: token rules, check(), suggest(). Port of the spelling contract (docs/SPELLING.md §§6-8).
+
+Ranges are UTF-16 code-unit offsets (what the EditDistance... what JS String and
+Java use), converted from Python indices. Text is never normalized or rewritten;
+lookup normalization (NFC, curly apostrophes, case folding) applies to copies.
+"""
+import re
+import unicodedata
+
+from . import words
+
+MAX_TEXT = 300_000
+MAX_ISSUES = 1000
+
+_URL = re.compile(r"^(https?://|www\.)", re.IGNORECASE)
+_EMAIL = re.compile(r"^\S+@\S+\.\S+$")
+_PATH = re.compile(r"^(~?/|~/|\./|[A-Za-z]:[\\/]|\\\\|[A-Za-z]:[^\\/])")
+_DOTTED = re.compile(r"^[a-z0-9]+(\.[a-z0-9]+)+$")
+_DIGIT = re.compile(r"[0-9]")
+
+
+def _is_letter(ch: str) -> bool:
+    return unicodedata.category(ch).startswith("L")
+
+
+def _is_mark(ch: str) -> bool:
+    return unicodedata.category(ch).startswith("M")
+
+
+def utf16_len(s: str) -> int:
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in s)
+
+
+def utf16_offset(text: str, py_index: int) -> int:
+    return utf16_len(text[:py_index])
+
+
+def _tokenize(text: str):
+    """Yield (start, end) python-index spans of word-ish runs.
+
+    A token is letters/marks, possibly with apostrophes or hyphens between
+    letters (e.g. don't, mother-in-law, 's possessives kept attached).
+    """
+    i, n = 0, len(text)
+    while i < n:
+        if _is_letter(text[i]):
+            s = i
+            i += 1
+            while i < n and (_is_letter(text[i]) or _is_mark(text[i])):
+                i += 1
+            # absorb internal apostrophes/hyphens between letters: don't, e-mail
+            while i < n and text[i] in ("'", "\u2019", "-", "\u2010", "\u2011") and i + 1 < n and _is_letter(text[i + 1]):
+                i += 1  # the ' or -
+                while i < n and (_is_letter(text[i]) or _is_mark(text[i])):
+                    i += 1
+            yield s, i
+        else:
+            i += 1
+
+
+def _skip_reason(token: str) -> str | None:
+    if len(token) == 1:
+        return "single-letter"
+    if len(token) > 64:
+        return "too-long"
+    if token.isupper() and len(token) <= 3:
+        return "acronym"
+    if _URL.match(token) or _EMAIL.match(token):
+        return "url-or-email"
+    if _PATH.match(token) or ("/" in token and not token.startswith("-") and not token.endswith("-")):
+        return "path"
+    if _DOTTED.match(token):
+        return "dotted-name"
+    if any(c in token for c in ("_", ":", "$", "#", "(", ")", "{", "}", "=", "<", ">", "@", "+", "*", "/", "^", "\\", "|", "~", "`", '"', ",")) or "\\" in token:
+        return "code-like"
+    if _DIGIT.search(token):
+        return "has-digit"
+    if not re.search(r"[A-Za-z]", token):
+        return "other-script"
+    # Mixed case that is neither Title nor UPPER: iPhone, McDonald, O'Brien.
+    if not (token.islower() or token.isupper() or token.istitle()):
+        return "mixed-case"
+    return None
+
+
+def _check_one(token: str, variant: str, personal: set) -> str | None:
+    """Returns an issue kind, or None when the token is accepted."""
+    norm = unicodedata.normalize("NFC", token.replace("\u2019", "'"))
+    low = norm.lower()
+    if low in personal or norm in personal:
+        return None
+    # 's possessive accepted when the base is known.
+    base = None
+    if low.endswith("'s") and len(low) > 2:
+        base = norm[:-2]
+    if base is not None and words.known(base, variant):
+        return None
+    # Hyphenated: whole compound first, then each part; unknown PART reported.
+    if "-" in norm:
+        if words.known(norm, variant):
+            return None
+        return "parts"
+    if words.known(norm, variant):
+        return None
+    if norm[:1].isupper() and norm[1:2].islower():
+        return "UNKNOWN_CAPITALIZED"
+    return "UNKNOWN_WORD"
+
+
+def check(text: str, variant: str, personal: set | None = None) -> dict:
+    """Check text; returns SpellCheckResult-shaped dict with UTF-16 ranges."""
+    if len(text) > MAX_TEXT:
+        raise ValueError(f"text longer than {MAX_TEXT} characters is refused")
+    personal = {unicodedata.normalize("NFC", w.replace("\u2019", "'")) for w in (personal or set())}
+    issues = []
+    truncated = False
+    checked = skipped = 0
+    for s, e in _tokenize(text):
+        token = text[s:e]
+        if _skip_reason(token) is not None:
+            skipped += 1
+            continue
+        checked += 1
+        kind = _check_one(token, variant, personal)
+        if kind == "parts":
+            for part in token.replace("\u2019", "'").split("-"):
+                if not part or _skip_reason(part) is not None:
+                    continue
+                if _check_one(part, variant, personal) is not None:
+                    if len(issues) >= MAX_ISSUES:
+                        truncated = True
+                        break
+                    ps = text.find(part, s, e)
+                    issues.append({
+                        "start": utf16_offset(text, ps), "end": utf16_offset(text, ps + len(part)),
+                        "token": part, "kind": "UNKNOWN_CAPITALIZED" if part[:1].isupper() else "UNKNOWN_WORD",
+                    })
+            if truncated:
+                break
+            continue
+        if kind is not None:
+            if len(issues) >= MAX_ISSUES:
+                truncated = True
+                break
+            issues.append({
+                "start": utf16_offset(text, s), "end": utf16_offset(text, e),
+                "token": token, "kind": kind,
+            })
+    return {
+        "language": variant, "textLength": utf16_len(text), "issues": issues,
+        "truncated": truncated, "tokensChecked": checked, "tokensSkipped": skipped,
+    }
+
+
+def _lev_cutoff(a: str, b: str, cutoff: int) -> int:
+    if abs(len(a) - len(b)) > cutoff:
+        return cutoff + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        lo = max(1, i - cutoff)
+        hi = min(len(b), i + cutoff)
+        for j in range(1, len(b) + 1):
+            if j < lo or j > hi:
+                cur.append(cutoff + 1)
+            else:
+                cost = 0 if ca == cb_j(b, j) else 1
+                cur.append(min(prev[j] + 1, cur[-1] + 1, prev[j - 1] + cost))
+        prev = cur
+        if min(prev) > cutoff:
+            return cutoff + 1
+    return prev[len(b)]
+
+
+def cb_j(b: str, j: int) -> str:
+    return b[j - 1]
+
+
+def suggest(token: str, variant: str, max_n: int = 8) -> list:
+    """Ranked suggestions: (distance ≤2, ≤1 for len ≤3), transposition first,
+    first-letter unchanged, common-tier, alphabetical. Heuristic, not OCR-tuned."""
+    norm = unicodedata.normalize("NFC", token.replace("\u2019", "'"))
+    low = norm.lower()
+    cutoff = 1 if len(low) <= 3 else 2
+    d = words.get_variant(variant)
+    cands = []
+    # Transpositions anywhere in the token come first.
+    seen = set()
+    for i in range(len(low) - 1):
+        t = low[:i] + low[i + 1] + low[i] + low[i + 2:]
+        for form in (t, t.title() if norm.istitle() else None):
+            if form and form not in seen and form in d["words"]:
+                seen.add(form)
+                cands.append((0, 0, form))
+    first = low[:1]
+    for w in d["words"]:
+        if w in seen:
+            continue
+        wl = w.lower()
+        if not wl or wl[:1] != first:
+            continue
+        if abs(len(wl) - len(low)) > cutoff:
+            continue
+        dist = _lev_cutoff(low, wl, cutoff)
+        if dist > cutoff:
+            continue
+        cands.append((1, dist, w))
+    def rank(c):
+        _, dist, w = c
+        transposed = 0 if c[0] == 0 else 1
+        same_first = 0 if w[:1].lower() == first else 1
+        common = 0 if w.lower() in d["common"] else 1
+        return (transposed, dist, same_first, common, w.lower())
+    cands.sort(key=rank)
+    out = []
+    for c in cands:
+        w = c[2]
+        if norm.istitle():
+            w = w[:1].upper() + w[1:] if w[:1].islower() else w
+        elif norm.isupper():
+            w = w.upper()
+        if w not in out:
+            out.append(w)
+        if len(out) >= max(1, min(max_n, 20)):
+            break
+    return out

@@ -18,6 +18,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "accounts",
     "documents",
+    "spelling",
 ]
 
 MIDDLEWARE = [
