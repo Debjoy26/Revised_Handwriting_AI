@@ -42,6 +42,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "auth": os.environ.get("NBAI_AUTH_QUOTA", "10/min"),
         "uploads": os.environ.get("NBAI_UPLOAD_QUOTA", "60/hour"),
+        "ocr": os.environ.get("NBAI_OCR_QUOTA", "30/min"),
     },
 }
 # AllowAllUsers: authenticate() must RETURN inactive users so the login view

@@ -2,7 +2,7 @@
 
 Covers: per-file skip, prep validation + turn-clears-crop + 409 flow,
 Restore Raw, re-extract, export labels/no-BOM/formula guard, move/delete,
-recognize proxies, identity proxy, upload throttle.
+recognize proxies, identity proxy, upload throttle, per-user OCR quota.
 """
 import time
 from unittest.mock import patch
@@ -313,3 +313,105 @@ class EvalTest(TestCase):
         with open(PRINT, "rb") as f:
             r = self.client.post("/api/documents/", {"files": f})
         self.assertEqual(r.status_code, 429)
+
+
+class OcrQuotaTest(TestCase):
+    """Per-user OCR quota: uploads + recognize share one sliding-window budget.
+
+    429 carries Retry-After; GETs (polling) are never throttled.
+    """
+
+    RATES = {
+        "DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteThrottle"],
+        "DEFAULT_THROTTLE_RATES": {"auth": "100/min", "uploads": "1000/hour", "ocr": "2/10s"},
+    }
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()  # throttle history is keyed by reused user PKs; isolate per test
+        self.user = User.objects.create_user(username="q", password="correct-horse-12")
+        self.client.force_login(self.user)
+        from documents import worker as _worker
+        self._enqueue = patch("documents.views.enqueue_document", side_effect=_worker._run_locked)
+        self._enqueue.start()
+        self.addCleanup(self._enqueue.stop)
+        self._http = patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+        self._http.start()
+        self.addCleanup(self._http.stop)
+
+    def _upload(self):
+        with open(PRINT, "rb") as f:
+            r = self.client.post("/api/documents/", {"files": f})
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        return r.json()["id"]
+
+    def _page_box(self, doc_id):
+        from documents.models import Page
+        pg = Page.objects.filter(document_id=doc_id).order_by("page_no").first()
+        self.assertIsNotNone(pg)
+        return pg.pk, pg.regions[0]["box"]
+
+    @override_settings(REST_FRAMEWORK=RATES)
+    def test_shared_budget_and_retry_after(self):
+        doc_id = self._upload()  # OCR op 1
+        pg_id, box = self._page_box(doc_id)
+        with patch("requests.post", return_value=FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})):
+            r = self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json")
+        self.assertEqual(r.status_code, 200)  # OCR op 2: budget spent
+        with patch("requests.post", return_value=FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})):
+            r = self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "line", "rect": box}, content_type="application/json")
+        self.assertEqual(r.status_code, 429)
+        self.assertIn("Retry-After", r)
+        self.assertGreaterEqual(int(r["Retry-After"]), 1)
+        self.assertIn("throttl", r.json()["detail"].lower())
+
+    @override_settings(REST_FRAMEWORK=RATES)
+    def test_upload_counts_toward_quota(self):
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+        with open(PRINT, "rb") as f:
+            r = self.client.post("/api/documents/", {"files": f})
+        self.assertEqual(r.status_code, 429)
+        self.assertIn("Retry-After", r)
+
+    @override_settings(REST_FRAMEWORK=RATES)
+    def test_quota_is_per_user(self):
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+        # budget (2) spent for user "q"; a different user is unaffected
+        from django.test import Client
+        other = Client()
+        other_user = User.objects.create_user(username="q2", password="correct-horse-12")
+        other.force_login(other_user)
+        with open(PRINT, "rb") as f:
+            r = other.post("/api/documents/", {"files": f})
+        self.assertEqual(r.status_code, 201, r.content[:300])
+
+    @override_settings(REST_FRAMEWORK={
+        "DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteThrottle"],
+        "DEFAULT_THROTTLE_RATES": {"auth": "100/min", "uploads": "1000/hour", "ocr": "1/2s"},
+    })
+    def test_quota_recovers_after_window(self):
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 429)
+        import time as _time
+        _time.sleep(2.5)
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+
+    @override_settings(REST_FRAMEWORK=RATES)
+    def test_reads_never_throttled(self):
+        doc_id = self._upload()
+        pg_id, box = self._page_box(doc_id)
+        with patch("requests.post", return_value=FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})):
+            self.assertEqual(self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json").status_code, 200)
+        # budget spent (upload + recognize); reads still pass: polling must stay cheap
+        self.assertEqual(self.client.get(f"/api/documents/{doc_id}/").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/documents/{doc_id}/eval/").status_code, 200)
+        self.assertEqual(self.client.get("/api/identity/").status_code, 200)

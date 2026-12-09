@@ -39,7 +39,7 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 * Truth rules: Raw immutable, Edited separate, recognized-empty vs unrecognized distinct, no auto-correct, accepted-only export.
 * Contracts: `recognized/no_text/busy/413` semantics; image 5 MiB / 8192 px side / 30 MP pre-decode header check.
 * Concurrency: one global OCR slot (DB claim + 10-min lease); extra runs wait, stale claims stolen.
-* Upload quotas: auth 10/min, uploads 60/hour (env-overridable `NBAI_AUTH_QUOTA`/`NBAI_UPLOAD_QUOTA`).
+* Upload quotas: auth 10/min, uploads 60/hour (env-overridable `NBAI_AUTH_QUOTA`/`NBAI_UPLOAD_QUOTA`). OCR quota: 30/min per user shared across uploads + targeted re-reads (`NBAI_OCR_QUOTA`), 429 with `Retry-After` (frontend surfaces "Quota exceeded — retry in Ns"); GETs/polling/export never throttled. Occupied engine is a different state (processing on poll), not a quota error.
 * Tests: `backend/manage.py test` (auth/spelling/upload/prep/export/throttle/recognize/identity), `ocr-service: python -m unittest discover -s tests` (pure-function).
 * Load budget (measured 2026-12): frontend `dist/assets` JS ~175 kB single chunk (no split needed yet); re-check if it passes 250 kB.
 * Link audit (2026-12): every `api.ts` path resolves to a backend route; every hash route (`#/`, `#/forgot`, `#/reset`, `#/privacy`, `#/terms`, unknown → not-found) handled in `App.parseHash`; cloud hosts need the SPA fallback (all paths → `index.html`), noted in `docs/DEPLOY.md`.

@@ -1,5 +1,45 @@
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || '';
 
+export class ApiError extends Error {
+  status: number;
+  retryAfter?: number;
+  constructor(message: string, status: number, retryAfter?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+function retryAfterSeconds(res: Response, body: any): number | undefined {
+  const h = res.headers.get('Retry-After');
+  if (h) {
+    const n = parseInt(h, 10);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  if (typeof body?.detail === 'string') {
+    const m = body.detail.match(/(\d+)\s*seconds?/);
+    if (m) return parseInt(m[1], 10);
+  }
+  return undefined;
+}
+
+function friendlyMessage(status: number, body: any, fallback: string, retryAfter?: number): string {
+  if (status === 429) {
+    const when = retryAfter !== undefined ? ` — retry in ${retryAfter}s` : '';
+    return `Quota exceeded${when}. Your work is safe; please wait a moment and try again (no auto-retry).`;
+  }
+  if (typeof body?.detail === 'string') return `${fallback} (${status}): ${body.detail}`;
+  return `${fallback} (${status})`;
+}
+
+async function throwHttp(res: Response, fallback: string): Promise<never> {
+  let body: any = null;
+  try { body = await res.json(); } catch { /* non-JSON body */ }
+  const retryAfter = res.status === 429 ? retryAfterSeconds(res, body) : undefined;
+  throw new ApiError(friendlyMessage(res.status, body, fallback, retryAfter), res.status, retryAfter);
+}
+
 function getCookie(name: string): string {
   const m = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
   return m ? decodeURIComponent(m[2]) : '';
@@ -21,15 +61,15 @@ async function mut(path: string, init: RequestInit = {}): Promise<any> {
     credentials: 'include',
     headers: { 'X-CSRFToken': t, ...(init.headers || {}) },
   });
-  if (!res.ok) throw new Error(path + ' ' + res.status);
+  if (!res.ok) return throwHttp(res, path);
   const ct = res.headers.get('content-type') || '';
   return ct.includes('json') ? res.json() : res.text();
 }
 
 async function get(path: string): Promise<any> {
   const res = await fetch(API_BASE + path, { credentials: 'include' });
-  if (res.status === 403) throw new Error('forbidden — please log in again');
-  if (!res.ok) throw new Error(path + ' ' + res.status);
+  if (res.status === 403) throw new ApiError('forbidden — please log in again', 403);
+  if (!res.ok) return throwHttp(res, path);
   return res.json();
 }
 
@@ -82,7 +122,9 @@ export async function uploadDocument(files: File[]): Promise<{ id: string; skipp
       else if (typeof body?.detail === 'string') parts.push(body.detail);
       if (parts.length) why = parts.join('; ');
     } catch { /* keep status fallback */ }
-    throw new Error(why);
+    const retryAfter = res.status === 429 ? retryAfterSeconds(res, null) : undefined;
+    if (res.status === 429) why = friendlyMessage(res.status, null, 'Upload failed', retryAfter);
+    throw new ApiError(why, res.status, retryAfter);
   }
   const data = await res.json();
   return data as { id: string; skipped?: { name: string; reason: string }[] };

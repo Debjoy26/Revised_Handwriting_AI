@@ -9,6 +9,7 @@ from rest_framework import generics, permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.throttling import OcrQuotaThrottle, WriteThrottle
 from .models import Document, Page
 from .worker import enqueue_document
 
@@ -119,6 +120,7 @@ class DocumentListCreate(generics.ListCreateAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = DocumentSerializer
     throttle_scope = "uploads"
+    throttle_classes = [WriteThrottle, OcrQuotaThrottle]
 
     def get_queryset(self):
         return Document.objects.filter(owner=self.request.user).prefetch_related("pages")
@@ -469,6 +471,7 @@ class PageRecognize(generics.CreateAPIView):
     """Targeted re-read of a rect (working-image px): selection (det+rec) or line (rec-only)."""
 
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [OcrQuotaThrottle]
 
     def get_queryset(self):
         return Page.objects.filter(document__owner=self.request.user)

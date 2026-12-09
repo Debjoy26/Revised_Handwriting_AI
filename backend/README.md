@@ -13,4 +13,5 @@ python manage.py test              # unit + api tests (inline worker, mocked OCR
 ```
 
 Env: `OCR_SERVICE_URL=http://127.0.0.1:8001` (Day-1: Java sidecar, later: `ocr-service/`).
-Caps: image 5MiB, PDF 32MiB / 50 pages (see `config/settings.py`).
+Caps: image 15 MiB (`NBAI_MAX_IMAGE_BYTES`), PDF 32 MiB / 50 pages (see `config/settings.py`).
+Quotas: auth 10/min, uploads 60/hour, **OCR 30/min per user** (`NBAI_OCR_QUOTA`) shared across uploads + recognize; 429 with `Retry-After`. Polling/export exempt.
