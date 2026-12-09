@@ -313,6 +313,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
       setSaved(true);
       setTextRev((r) => r + 1);
       onDirty(page.id, false);
+      onPages(); // refresh the document so Combined/Export see the saved text
     } catch (e: any) {
       setErr(e.message);
     }
@@ -326,6 +327,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
       setSaved(true);
       setTextRev((r) => r + 1);
       onDirty(page.id, false);
+      onPages(); // refresh the document so Combined/Export see the restored text
     } catch (e: any) {
       setErr(e.message);
     }
