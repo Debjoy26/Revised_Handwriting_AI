@@ -134,7 +134,7 @@ function Auth({ onDone }: { onDone: () => void }) {
               <input type="checkbox" checked={remember} onChange={(ev) => setRemember(ev.target.checked)} /> Keep me signed in
             </label>
           )}
-          <button className="auth-btn" type="submit" disabled={mode === 'signup' && strengthScore(p) < MIN_SCORE}>
+          <button className="auth-btn" type="submit" disabled={mode === 'signup' && (strengthScore(p) < MIN_SCORE || !agree)}>
             {mode === 'login' ? 'Log in →' : 'Create account'}
           </button>
         </form>
@@ -763,7 +763,6 @@ export function App() {
       <p><button onClick={quit}>Log out</button> <button onClick={deleteAccount} title="Delete account and all data">Delete account</button></p>
       {view.name === 'list' && <List onOpen={(id) => setView({ name: 'detail', id })} />}
       {view.name === 'detail' && <Detail id={view.id} onBack={() => setView({ name: 'list' })} />}
-      <FooterNav />
     </div>
   );
 }
