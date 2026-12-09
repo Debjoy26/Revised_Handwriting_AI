@@ -7,4 +7,6 @@ urlpatterns = [
     path("signup/", views.SignupView.as_view()),
     path("login/", views.LoginView.as_view()),
     path("logout/", views.LogoutView.as_view()),
+    path("password/reset/", views.PasswordResetRequestView.as_view()),
+    path("password/reset/confirm/", views.PasswordResetConfirmView.as_view()),
 ]

@@ -19,6 +19,9 @@ DJANGO_DEBUG=0
 API_DOMAIN=api.example.com
 FRONTEND_URL=https://app.example.com
 OCR_SERVICE_URL=http://ocr-service:8001
+# Mail (password reset). Dev default prints to the container log.
+# Prod: set DJANGO_EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+# plus EMAIL_HOST/PORT/USER/PASSWORD/TLS and DEFAULT_FROM_EMAIL.
 ```
 
 ## 3. Bring up

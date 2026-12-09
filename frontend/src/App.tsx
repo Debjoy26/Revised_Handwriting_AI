@@ -3,22 +3,33 @@ import { createRoot } from 'react-dom/client';
 import * as api from './api';
 import { SpellingPanel, SpellingPrefs } from './Spelling';
 
-type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string };
+type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string };
+
+function parseHash(): View | null {
+  const h = window.location.hash;
+  if (h.startsWith('#/reset')) {
+    const q = new URLSearchParams(h.slice('#/reset'.length));
+    if (q.get('uid') && q.get('token')) return { name: 'reset', uid: q.get('uid')!, token: q.get('token')! };
+  }
+  if (h === '#/forgot') return { name: 'forgot' };
+  return null;
+}
 
 function Auth({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [u, setU] = useState('');
+  const [e, setE] = useState('');
   const [p, setP] = useState('');
   const [err, setErr] = useState('');
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit(ev: React.FormEvent) {
+    ev.preventDefault();
     setErr('');
     try {
       if (mode === 'login') await api.login(u, p);
-      else await api.signup(u, p);
+      else await api.signup(u, e, p);
       onDone();
     } catch (e: any) {
-      setErr(e.message + (mode === 'signup' ? ' (password needs 12+ chars)' : ''));
+      setErr(e.message + (mode === 'signup' ? ' (12+ chars, not common, needs an email)' : ''));
     }
   }
   return (
@@ -26,13 +37,67 @@ function Auth({ onDone }: { onDone: () => void }) {
       <h1>Handwriting AI</h1>
       <p>Raw OCR stays read-only. Edit a copy per page.</p>
       <form onSubmit={submit}>
-        <input placeholder="username" value={u} onChange={(e) => setU(e.target.value)} />
-        <input placeholder="password" type="password" value={p} onChange={(e) => setP(e.target.value)} />
+        <input placeholder="username" value={u} onChange={(ev) => setU(ev.target.value)} />
+        {mode === 'signup' && <input placeholder="email" type="email" value={e} onChange={(ev) => setE(ev.target.value)} />}
+        <input placeholder="password" type="password" value={p} onChange={(ev) => setP(ev.target.value)} />
         <button type="submit">{mode === 'login' ? 'Log in' : 'Sign up'}</button>
       </form>
       <button onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>
         Switch to {mode === 'login' ? 'sign up' : 'log in'}
       </button>
+      {mode === 'login' && <div><a href="#/forgot">Forgot password?</a></div>}
+      {err && <p style={{ color: 'red' }}>{err}</p>}
+    </div>
+  );
+}
+
+function Forgot({ onBack }: { onBack: () => void }) {
+  const [email, setEmail] = useState('');
+  const [done, setDone] = useState(false);
+  const [err, setErr] = useState('');
+  async function submit(ev: React.FormEvent) {
+    ev.preventDefault();
+    try {
+      await api.requestReset(email);
+      setDone(true);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+  if (done) return <div><p>If that email is registered, a reset link is on its way. Check your inbox (and spam).</p><button onClick={onBack}>Back to log in</button></div>;
+  return (
+    <div>
+      <h1>Reset password</h1>
+      <form onSubmit={submit}>
+        <input placeholder="account email" type="email" value={email} onChange={(ev) => setEmail(ev.target.value)} />
+        <button type="submit">Send reset link</button>
+      </form>
+      <button onClick={onBack}>Back to log in</button>
+      {err && <p style={{ color: 'red' }}>{err}</p>}
+    </div>
+  );
+}
+
+function Reset({ uid, token, onDone }: { uid: string; token: string; onDone: () => void }) {
+  const [p1, setP1] = useState('');
+  const [err, setErr] = useState('');
+  async function submit(ev: React.FormEvent) {
+    ev.preventDefault();
+    try {
+      await api.confirmReset(uid, token, p1);
+      window.location.hash = '';
+      onDone();
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+  return (
+    <div>
+      <h1>Choose a new password</h1>
+      <form onSubmit={submit}>
+        <input placeholder="new password (12+ chars)" type="password" value={p1} onChange={(ev) => setP1(ev.target.value)} />
+        <button type="submit">Set password</button>
+      </form>
       {err && <p style={{ color: 'red' }}>{err}</p>}
     </div>
   );
@@ -467,14 +532,32 @@ export function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   useEffect(() => {
     api.listDocuments().then(() => setAuthed(true)).catch(() => setAuthed(false));
+    const onHash = () => {
+      const v = parseHash();
+      if (v) setView(v);
+    };
+    window.addEventListener('hashchange', onHash);
+    const initial = parseHash();
+    if (initial) setView(initial);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
   async function quit() {
     await api.logout();
     setAuthed(false);
     setView({ name: 'auth' });
   }
+  function goHome() {
+    window.location.hash = '';
+    setView({ name: 'list' });
+  }
   if (authed === null) return <div>Loading…</div>;
-  if (!authed) return <div style={wrap}><Auth onDone={() => { setAuthed(true); setView({ name: 'list' }); }} /></div>;
+  if (!authed) {
+    if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={() => setView({ name: 'auth' })} /></div>;
+    if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={() => { setAuthed(false); setView({ name: 'auth' }); }} /></div>;
+    return <div style={wrap}><Auth onDone={() => { setAuthed(true); setView({ name: 'list' }); }} /></div>;
+  }
+  if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={goHome} /></div>;
+  if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={goHome} /></div>;
   return (
     <div style={wrap}>
       <p><button onClick={quit}>Log out</button></p>

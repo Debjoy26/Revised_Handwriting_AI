@@ -1,12 +1,18 @@
-"""Accounts tests: signup/login/me/prefs."""
+"""Accounts tests: signup/login/me/prefs + password reset."""
+import re
+
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.core import mail
+from django.test import TestCase, override_settings
+
+AUTH_RATES = {"DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteThrottle"], "DEFAULT_THROTTLE_RATES": {"auth": "100/min", "uploads": "60/hour"}}
 
 
 class AuthTest(TestCase):
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
     def test_signup_login_me(self):
-        r = self.client.post("/api/signup/", {"username": "u1", "password": "correct-horse-12"})
-        self.assertEqual(r.status_code, 200)
+        r = self.client.post("/api/signup/", {"username": "u1", "email": "u1@example.com", "password": "correct-horse-12"})
+        self.assertEqual(r.status_code, 200, r.content[:200])
         self.assertEqual(User.objects.filter(username="u1").count(), 1)
         self.client.logout()
         r = self.client.post("/api/login/", {"username": "u1", "password": "wrong"})
@@ -16,9 +22,44 @@ class AuthTest(TestCase):
         me = self.client.get("/api/me/").json()
         self.assertEqual((me["username"], me["spelling_lang"], me["spelling_enabled"]), ("u1", "en-US", True))
 
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
     def test_signup_duplicate_and_short_password(self):
-        self.client.post("/api/signup/", {"username": "u2", "password": "correct-horse-12"})
-        r = self.client.post("/api/signup/", {"username": "u2", "password": "correct-horse-12"})
+        self.client.post("/api/signup/", {"username": "u2", "email": "u2@example.com", "password": "correct-horse-12"})
+        r = self.client.post("/api/signup/", {"username": "u2", "email": "u2b@example.com", "password": "correct-horse-12"})
         self.assertEqual(r.status_code, 400)
-        r = self.client.post("/api/signup/", {"username": "u3", "password": "short"})
+        r = self.client.post("/api/signup/", {"username": "u2c", "email": "u2@example.com", "password": "correct-horse-12"})
+        self.assertEqual(r.status_code, 400)  # email already registered
+        r = self.client.post("/api/signup/", {"username": "u3", "email": "u3@example.com", "password": "short"})
         self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/signup/", {"username": "u4", "email": "u4@example.com", "password": "password123"})
+        self.assertEqual(r.status_code, 400)  # common password
+
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
+    def test_password_reset_flow(self):
+        self.client.post("/api/signup/", {"username": "rr", "email": "rr@example.com", "password": "correct-horse-12"})
+        self.client.logout()
+        # unknown email: still 200, no email sent (no account enumeration)
+        r = self.client.post("/api/password/reset/", {"email": "nobody@example.com"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(mail.outbox), 0)
+        # known email: link mailed
+        r = self.client.post("/api/password/reset/", {"email": "rr@example.com"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        m = re.search(r"#/reset\?uid=(\S+)&token=(\S+)", mail.outbox[0].body)
+        self.assertIsNotNone(m, mail.outbox[0].body)
+        uid, token = m.group(1), m.group(2)
+        # bad link rejected
+        r = self.client.post("/api/password/reset/confirm/", {"uid": uid, "token": "bad", "new_password": "brand-new-horse-34"})
+        self.assertEqual(r.status_code, 400)
+        # weak password rejected
+        r = self.client.post("/api/password/reset/confirm/", {"uid": uid, "token": token, "new_password": "short"})
+        self.assertEqual(r.status_code, 400)
+        # good reset works once, then token is spent
+        r = self.client.post("/api/password/reset/confirm/", {"uid": uid, "token": token, "new_password": "brand-new-horse-34"})
+        self.assertEqual(r.status_code, 200, r.content[:200])
+        r = self.client.post("/api/password/reset/confirm/", {"uid": uid, "token": token, "new_password": "another-horse-56"})
+        self.assertEqual(r.status_code, 400)
+        # login with the new password
+        r = self.client.post("/api/login/", {"username": "rr", "password": "brand-new-horse-34"})
+        self.assertEqual(r.status_code, 200)

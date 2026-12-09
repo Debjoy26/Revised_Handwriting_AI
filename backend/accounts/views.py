@@ -13,6 +13,7 @@ from .models import Profile
 
 class SignupSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
+    email = serializers.EmailField()
     password = serializers.CharField(min_length=12, write_only=True)
 
     def validate_password(self, value):
@@ -30,9 +31,16 @@ class SignupSerializer(serializers.Serializer):
             raise serializers.ValidationError("username taken")
         return value
 
+    def validate_email(self, value):
+        if User.objects.filter(email__iexact=value).exists():
+            raise serializers.ValidationError("email already registered")
+        return value
+
     def create(self, validated_data):
         user = User.objects.create_user(
-            username=validated_data["username"], password=validated_data["password"]
+            username=validated_data["username"],
+            email=validated_data["email"],
+            password=validated_data["password"],
         )
         Profile.objects.create(user=user, tenant_id=str(uuid.uuid4()))
         return user
@@ -69,6 +77,67 @@ class LoginView(views.APIView):
 class LogoutView(views.APIView):
     def post(self, request):
         logout(request)
+        return Response({"ok": True})
+
+
+class PasswordResetRequestView(views.APIView):
+    """Start a reset: always 200 (never reveal whether the email exists)."""
+
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        from django.conf import settings
+        from django.contrib.auth.tokens import default_token_generator
+        from django.core.mail import send_mail
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        email = str(request.data.get("email", "")).strip()
+        user = User.objects.filter(email__iexact=email).first()
+        if user is not None:
+            uid = urlsafe_base64_encode(force_bytes(user.pk))
+            token = default_token_generator.make_token(user)
+            link = settings.FRONTEND_URL.rstrip("/") + f"/#/reset?uid={uid}&token={token}"
+            send_mail(
+                "Handwriting AI password reset",
+                f"Reset your password here (valid for a limited time, single use):\n{link}\n"
+                "If you did not ask for this, ignore this email.",
+                settings.DEFAULT_FROM_EMAIL,
+                [user.email],
+                fail_silently=False,
+            )
+        return Response({"ok": True})
+
+
+class PasswordResetConfirmView(views.APIView):
+    """Finish a reset with the uid+token from the email link."""
+
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        from django.contrib.auth.password_validation import validate_password
+        from django.contrib.auth.tokens import default_token_generator
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from django.utils.encoding import force_str
+        from django.utils.http import urlsafe_base64_decode
+
+        try:
+            uid = force_str(urlsafe_base64_decode(request.data.get("uid", "")))
+            user = User.objects.get(pk=uid)
+        except (User.DoesNotExist, ValueError, TypeError):
+            return Response({"detail": "invalid link"}, status=400)
+        token = str(request.data.get("token", ""))
+        if not default_token_generator.check_token(user, token):
+            return Response({"detail": "invalid or expired link"}, status=400)
+        new_password = str(request.data.get("new_password", ""))
+        try:
+            validate_password(new_password, user)
+        except DjangoValidationError as e:
+            return Response({"detail": list(e.messages)}, status=400)
+        user.set_password(new_password)
+        user.save(update_fields=["password"])
         return Response({"ok": True})
 
 

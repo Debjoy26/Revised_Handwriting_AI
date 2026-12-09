@@ -49,11 +49,15 @@ export async function updatePrep(id: string, body: any): Promise<any> {
   }
 }
 
-export const signup = (u: string, p: string) =>
-  mut('/api/signup/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });
+export const signup = (u: string, e: string, p: string) =>
+  mut('/api/signup/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, email: e, password: p }) });
 export const login = (u: string, p: string) =>
   mut('/api/login/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) });
 export const logout = () => mut('/api/logout/', { method: 'POST' });
+export const requestReset = (email: string) =>
+  mut('/api/password/reset/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+export const confirmReset = (uid: string, token: string, new_password: string) =>
+  mut('/api/password/reset/confirm/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, token, new_password }) });
 
 export const listDocuments = () => get('/api/documents/');
 
