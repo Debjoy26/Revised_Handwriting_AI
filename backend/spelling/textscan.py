@@ -89,22 +89,37 @@ def _skip_reason(token: str) -> str | None:
     if not re.search(r"[A-Za-z]", token):
         return "other-script"
     # Mixed case that is neither Title nor UPPER: iPhone, McDonald, O'Brien.
-    if not (token.islower() or token.isupper() or token.istitle()):
+    if not (token.islower() or token.isupper() or words.is_title(token)):
         return "mixed-case"
     return None
 
 
-def _check_one(token: str, variant: str, personal: set) -> str | None:
+def _personal_match(word: str, personal: set, personal_lower: set) -> bool:
+    """Personal-dictionary lookup with the same case rules as known():
+    all-lower entries match any case, Title entries match Title/UPPER."""
+    if word in personal:
+        return True
+    from .words import is_title
+
+    low = word.lower()
+    if word == low:
+        return low in personal_lower
+    if is_title(word) or (word.isupper() and len(word) >= 4):
+        return low in personal_lower
+    return False
+
+
+def _check_one(token: str, variant: str, personal: set, personal_lower: set) -> str | None:
     """Returns an issue kind, or None when the token is accepted."""
     norm = unicodedata.normalize("NFC", token.replace("\u2019", "'"))
     low = norm.lower()
-    if low in personal or norm in personal:
+    if _personal_match(norm, personal, personal_lower):
         return None
-    # 's possessive accepted when the base is known.
+    # 's possessive accepted when the base is known (dictionary or personal).
     base = None
     if low.endswith("'s") and len(low) > 2:
         base = norm[:-2]
-    if base is not None and words.known(base, variant):
+    if base is not None and (words.known(base, variant) or _personal_match(base, personal, personal_lower)):
         return None
     # Hyphenated: whole compound first, then each part; unknown PART reported.
     if "-" in norm:
@@ -123,6 +138,7 @@ def check(text: str, variant: str, personal: set | None = None) -> dict:
     if len(text) > MAX_TEXT:
         raise ValueError(f"text longer than {MAX_TEXT} characters is refused")
     personal = {unicodedata.normalize("NFC", w.replace("\u2019", "'")) for w in (personal or set())}
+    personal_lower = {w.lower() for w in personal}
     issues = []
     truncated = False
     checked = skipped = 0
@@ -144,12 +160,12 @@ def check(text: str, variant: str, personal: set | None = None) -> dict:
             skipped += 1
             continue
         checked += 1
-        kind = _check_one(token, variant, personal)
+        kind = _check_one(token, variant, personal, personal_lower)
         if kind == "parts":
             for part in token.replace("\u2019", "'").split("-"):
                 if not part or _skip_reason(part) is not None:
                     continue
-                if _check_one(part, variant, personal) is not None:
+                if _check_one(part, variant, personal, personal_lower) is not None:
                     if len(issues) >= MAX_ISSUES:
                         truncated = True
                         break
@@ -199,7 +215,7 @@ def cb_j(b: str, j: int) -> str:
     return b[j - 1]
 
 
-_ALPHABET = "abcdefghijklmnopqrstuvwxyz"
+_ALPHABET = "abcdefghijklmnopqrstuvwxyz'"
 
 
 def _edits1(low: str):
@@ -228,6 +244,11 @@ def suggest(token: str, variant: str, max_n: int = 8) -> list:
     def _add(form: str, tier: int, dist: int):
         if not form or form in seen:
             return
+        if " " in form:
+            # Multi-word split: both parts were already verified known.
+            seen.add(form)
+            cands.append((tier, dist, form))
+            return
         if form in words_set:
             seen.add(form)
             cands.append((tier, dist, form))
@@ -245,6 +266,19 @@ def suggest(token: str, variant: str, max_n: int = 8) -> list:
     deletes, _, replaces, inserts = _edits1(low)
     for t in dict.fromkeys(deletes + replaces + inserts):
         _add(t, 1, 1)
+    # Missing spaces: split into two known words ("Whatsyour" -> "What's your").
+    # Ranked with the distance-1 group: a clean split beats a far-fetched rewrite.
+    if len(low) >= 5:
+        for i in range(2, len(low) - 1):
+            left, right = norm[:i], norm[i:]
+            if words.known(left, variant) and words.known(right, variant):
+                _add(left + " " + right, 1, 1)
+            # Possessive merge: left "Whats", stem "What" -> "What's".
+            if len(left) >= 3 and left[-1:] in ("s", "S"):
+                stem = left[:-1]
+                poss = stem + ("'S" if stem.isupper() else "'s")
+                if words.known(poss, variant) and words.known(right, variant):
+                    _add(poss + " " + right, 1, 1)
     # Distance 2: bounded scan, same-initial bucket (desktop brute-forces all;
     # the bucket keeps this interactive and matches in practice). Ranking puts
     # every distance ≤1 candidate ahead of distance-2 ones, so the scan can be
@@ -275,7 +309,7 @@ def suggest(token: str, variant: str, max_n: int = 8) -> list:
     out = []
     for c in cands:
         w = c[2]
-        if norm.istitle():
+        if words.is_title(norm):
             w = w[:1].upper() + w[1:] if w[:1].islower() else w
         elif norm.isupper():
             w = w.upper()

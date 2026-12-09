@@ -78,8 +78,18 @@ class ScanTest(TestCase):
 
 class SuggestTest(TestCase):
     def test_top1(self):
-        for bad, good in (("recieve", "receive"), ("wich", "which"), ("teh", "the")):
+        for bad, good in (("recieve", "receive"), ("wich", "which"), ("teh", "the"), ("dont", "don't")):
             self.assertIn(good, textscan.suggest(bad, "en-US"))
+
+    def test_title_with_apostrophe_is_title_case(self):
+        # Python's str.istitle() is False for "What's"/"Don't"; ours must not be.
+        self.assertTrue(words.is_title("What's"))
+        self.assertTrue(words.is_title("Don't"))
+        self.assertFalse(words.is_title("O'Brien"))
+        self.assertTrue(words.known("What's", "en-US"))
+        self.assertTrue(words.known("Don't", "en-US"))
+        self.assertEqual(textscan.check("Don't worry", "en-US")["issues"], [])
+        self.assertEqual(textscan.check("O'Brien", "en-US")["issues"], [])
 
     def test_cross_initial_single_edit(self):
         # "else" is edit-distance 1 from "alse" but starts with another letter:
@@ -87,8 +97,9 @@ class SuggestTest(TestCase):
         self.assertIn("else", textscan.suggest("alse", "en-US")[:8])
 
     def test_no_segmentation(self):
-        # Merged words have no close single-word match; the UI shows a spacing hint.
-        self.assertEqual(textscan.suggest("Whatsyour", "en-US"), [])
+        # Merged words split into known words, possessive-aware.
+        self.assertEqual(textscan.suggest("Whatsyour", "en-US")[:2], ["What's your", "Whats your"])
+        self.assertEqual(textscan.suggest("helloworld", "en-US")[:1], ["hello world"])
 
     def test_bounded(self):
         self.assertLessEqual(len(textscan.suggest("recieve", "en-US", max_n=3)), 3)

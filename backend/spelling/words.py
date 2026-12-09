@@ -68,6 +68,27 @@ def _norm_lookup(token: str) -> str:
     return unicodedata.normalize("NFC", token.replace("\u2019", "'").replace("\u2018", "'"))
 
 
+def is_title(s: str) -> bool:
+    """Title case per first cased letter: upper first, rest lower.
+
+    Unlike str.istitle(), apostrophes don't break it ("What's", "Don't"
+    are Title case here, matching the desktop Hunspell-style rule).
+    """
+    seen_upper = False
+    seen_cased = False
+    for ch in s:
+        if ch.isupper():
+            if seen_cased:
+                return False
+            seen_upper = True
+            seen_cased = True
+        elif ch.islower():
+            if not seen_cased:
+                return False
+            seen_cased = True
+    return seen_upper
+
+
 def get_variant(variant: str):
     if variant not in VARIANTS:
         raise ValueError(f"unsupported variant: {variant}")
@@ -90,7 +111,7 @@ def known(token: str, variant: str) -> bool:
     low = t.lower()
     if t == low:
         return low in d["words"]  # lower-case token needs the lower-case entry
-    if t.istitle() or (len(t) == 1 and t.isupper()):
+    if is_title(t) or (len(t) == 1 and t.isupper()):
         return t in d["words"] or low in d["words"]
     if t.isupper() and len(t) >= 4:
         return t in d["words"] or low in d["lower"]
