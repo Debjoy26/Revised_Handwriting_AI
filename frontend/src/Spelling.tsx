@@ -51,7 +51,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
     setSugg(null);
     const id = ++sugId.current;
     try {
-      const r = await api.spellingSuggest(visible[i].token, lang);
+      const r = await api.spellingSuggest(visible[i].token, lang, 12);
       if (id === sugId.current) setSugg(r.suggestions || []);
     } catch {
       /* leave empty */
