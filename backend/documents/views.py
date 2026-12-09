@@ -66,14 +66,53 @@ def _validate_image(name: str, data: bytes) -> str | None:
             fmt, (w, h) = img.format, img.size  # header only: no raster decoded yet
             if fmt not in ("JPEG", "PNG", "HEIF", "HEIC", "MPO"):
                 return "unsupported format (JPEG/PNG/HEIC only)"
-            if max(w, h) > settings.MAX_IMAGE_SIDE:
-                return f"larger than {settings.MAX_IMAGE_SIDE}px per side"
             if w * h > settings.MAX_IMAGE_PIXELS:
-                return "more than {:.0f} megapixels".format(settings.MAX_IMAGE_PIXELS / 1e6)
+                mp = settings.MAX_IMAGE_PIXELS / 1e6
+                return f"more than {mp:.0f} megapixels — try a smaller photo"
             img.load()  # full decode: catches truncation/corruption
     except (UnidentifiedImageError, OSError, ValueError):
         return "unreadable or not a JPEG/PNG/HEIC image"
     return None
+
+
+def _normalize_image(name: str, data: bytes) -> tuple:
+    """Phone HEIC photos -> JPEG, and huge photos -> working size.
+
+    The detector never sees more than 4000px per side, so capping stored
+    pages at MAX_WORKING_SIDE loses no OCR information while bounding disk
+    and RAM. EXIF orientation is baked in (downstream decoders then no-op).
+    Returns (name, data); on any failure returns the input untouched so the
+    precise decode stages downstream report the problem instead.
+    """
+    import io
+
+    from django.conf import settings as dj_settings
+    from PIL import Image as PilImage
+    from PIL import ImageOps as PilOps
+
+    cap = dj_settings.MAX_WORKING_SIDE
+    try:
+        with PilImage.open(io.BytesIO(data)) as img:
+            img = PilOps.exif_transpose(img)
+            fmt = (img.format or "").upper()
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            is_heic = fmt in ("HEIF", "HEIC", "MPO") or ext in ("heic", "heif")
+            is_png = (fmt == "PNG" or ext == "png") and not is_heic
+            w, h = img.size
+            if not is_heic and max(w, h) <= cap:
+                return name, data  # nothing to change
+            if max(w, h) > cap:
+                scale = cap / max(w, h)
+                img = img.resize((max(int(round(w * scale)), 1), max(int(round(h * scale)), 1)), PilImage.LANCZOS)
+            buf = io.BytesIO()
+            base = name.rsplit(".", 1)[0] if "." in name else name
+            if is_png:
+                img.save(buf, format="PNG", optimize=True)
+                return name, buf.getvalue()
+            img.convert("RGB").save(buf, format="JPEG", quality=92)
+            return base + ".jpg", buf.getvalue()
+    except Exception:
+        return name, data
 
 
 class DocumentListCreate(generics.ListCreateAPIView):
@@ -522,28 +561,6 @@ class DocumentEval(generics.RetrieveAPIView):
         ])
         result.update({"id": str(doc.id), "filename": doc.filename})
         return Response(result)
-
-
-def _normalize_image(name: str, data: bytes) -> tuple:
-    """Convert phone HEIC/HEIF photos to JPEG so the rest of the pipeline
-    (header checks already passed) and OpenCV downstream can read them.
-    Returns (name, data); non-HEIC bytes pass through untouched."""
-    import io
-
-    from PIL import Image as PilImage
-
-    try:
-        with PilImage.open(io.BytesIO(data)) as img:
-            if img.format not in ("HEIF", "HEIC", "MPO") and not name.lower().endswith((".heic", ".heif")):
-                return name, data
-            rgb = img.convert("RGB")
-            buf = io.BytesIO()
-            rgb.save(buf, format="JPEG", quality=92)
-            base = name.rsplit(".", 1)[0] if "." in name else name
-            return base + ".jpg", buf.getvalue()
-    except Exception:
-        return name, data  # leave it; decode stages will report precisely
-    return name, data
 
 
 def _csv_safe(value: str) -> str:

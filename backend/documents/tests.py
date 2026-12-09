@@ -75,6 +75,29 @@ class UploadTest(TestCase):
             r = self.client.post("/api/documents/", {"files": [bad]})
         self.assertEqual(r.status_code, 400)
 
+    def test_huge_photo_normalized_not_rejected(self):
+        # 9000x7000 = 63 MP passes validation, then stored at working size.
+        import io
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from PIL import Image as PilImage
+
+        buf = io.BytesIO()
+        PilImage.new("RGB", (9000, 7000), "white").save(buf, format="JPEG", quality=20)
+        big = SimpleUploadedFile("huge.jpg", buf.getvalue(), content_type="image/jpeg")
+        with open(PRINT, "rb") as good:
+            r = self.client.post("/api/documents/", {"files": [good, big]})
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        body = r.json()
+        self.assertEqual(len(body["pages"]), 2, body.get("skipped"))
+        from documents.models import Page
+        pg = Page.objects.get(pk=body["pages"][1]["id"])
+        with pg.image.open("rb") as f:
+            im = PilImage.open(io.BytesIO(f.read()))
+            im.load()
+        self.assertLessEqual(max(im.size), 4096, im.size)
+        self.assertTrue(pg.image.name.endswith(".jpg"))
+
     def test_oversized_rejected(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         big = SimpleUploadedFile("big.jpg", b"x" * (16 * 1024 * 1024), content_type="image/jpeg")

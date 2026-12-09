@@ -74,7 +74,7 @@ is still OPEN** (SPF/DKIM/DMARC required when chosen).
 
 ## 5. Uploads: whole PDF + multiple pages
 
-Frontend multi-image + one PDF picker. Bad files are skipped with a reason, never fatal to the batch. Backend magic sniff + header dims first. Caps v1: image 15 MiB (`NBAI_MAX_IMAGE_BYTES`), 8192 px side, 30 MP pre-decode check; JPEG/PNG/HEIC accepted (phone HEIC converted to JPEG on ingest). PDF 32 MiB / 50 pages. PDF via `PyMuPDF` render (72–300 DPI, capped so a page is ≤ ~8 MP), reject encrypted/JS/embedded/launch-action. One page = one OCR job. Private storage, never public.
+Frontend multi-image + one PDF picker. Bad files are skipped with a reason, never fatal to the batch. Backend magic sniff + header dims first. Caps v1: image 15 MiB (`NBAI_MAX_IMAGE_BYTES`), absurdity guard 100 MP (`NBAI_MAX_PIXELS`); JPEG/PNG/HEIC accepted (phone HEIC converted to JPEG on ingest). Pages are normalized to a working size (longest side 4096, `NBAI_MAX_WORKING_SIDE`) — the detector never sees more, so nothing readable is lost. PDF 32 MiB / 50 pages. PDF via `PyMuPDF` render (72–300 DPI, capped so a page is ≤ ~8 MP), reject encrypted/JS/embedded/launch-action. One page = one OCR job. Private storage, never public.
 
 ## 6. Jobs + API + UI
 

@@ -92,7 +92,11 @@ DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Handwriting AI <norep
 OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://127.0.0.1:8001")
 MAX_IMAGE_BYTES = int(os.environ.get("NBAI_MAX_IMAGE_BYTES", 15 * 1024 * 1024))
 MAX_IMAGE_SIDE = int(os.environ.get("NBAI_MAX_SIDE", 8192))
-MAX_IMAGE_PIXELS = int(os.environ.get("NBAI_MAX_PIXELS", 30_000_000))
+MAX_IMAGE_PIXELS = int(os.environ.get("NBAI_MAX_PIXELS", 100_000_000))
+# Stored working size: the detector never sees more than 4000px per side,
+# so normalizing originals to this loses no OCR information while bounding
+# disk and RAM on a small server.
+MAX_WORKING_SIDE = int(os.environ.get("NBAI_MAX_WORKING_SIDE", 4096))
 MAX_PDF_BYTES = 32 * 1024 * 1024
 MAX_PDF_PAGES = 50
 
