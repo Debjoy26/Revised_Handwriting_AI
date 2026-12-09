@@ -97,3 +97,30 @@ class AuthTest(TestCase):
         self.client.post("/api/login/", json.dumps({"username": "rm", "password": "Good-horse-99", "remember": True}),
                          content_type="application/json")
         self.assertFalse(self.client.session.get_expire_at_browser_close())
+
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
+    def test_account_deletion_wipes_everything(self):
+        from unittest.mock import patch
+        from documents import worker as _worker
+        from documents.models import Document
+        from spelling.models import PersonalWord
+
+        self.client.post("/api/signup/", {"username": "bye", "email": "bye@example.com", "password": "Good-horse-99"})
+        user = User.objects.get(username="bye")
+        PersonalWord.objects.create(user=user, word="Debjoy")
+        with patch("documents.views.enqueue_document", side_effect=_worker._run_locked), patch(
+            "documents.worker.requests.post"
+        ) as post:
+            from documents.tests import mock_ocr_ok
+            post.side_effect = mock_ocr_ok
+            import pathlib
+            fx = pathlib.Path(__file__).resolve().parent.parent.parent / "src" / "test" / "resources" / "fixtures" / "print-900x500.png"
+            with open(fx, "rb") as f:
+                self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+        self.assertEqual(Document.objects.filter(owner=user).count(), 1)
+        self.assertEqual(self.client.delete("/api/me/").status_code, 200)
+        self.assertFalse(User.objects.filter(username="bye").exists())
+        self.assertFalse(Document.objects.filter(owner_id=user.pk).exists())
+        self.assertFalse(PersonalWord.objects.filter(user_id=user.pk).exists())
+        r = self.client.post("/api/login/", {"username": "bye", "password": "Good-horse-99"})
+        self.assertEqual(r.status_code, 401)

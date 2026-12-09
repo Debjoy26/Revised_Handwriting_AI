@@ -1,0 +1,5 @@
+User-agent: *
+Disallow: /
+
+# Private beta: nothing here should be indexed. Revisit when public,
+# indexable pages exist (then allow / with a Sitemap directive).

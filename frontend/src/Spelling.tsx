@@ -79,7 +79,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
             <button onClick={() => pick(i)} style={{ fontWeight: i === sel ? 'bold' : undefined }}>
               {it.token}
             </button>{' '}
-            <span style={{ color: '#777' }}>{it.kind === 'UNKNOWN_CAPITALIZED' ? 'name?' : 'unknown'}</span>
+            <span style={{ color: '#595959' }}>{it.kind === 'UNKNOWN_CAPITALIZED' ? 'name?' : 'unknown'}</span>
           </li>
         ))}
       </ul>

@@ -213,6 +213,8 @@ class WorkerFlowTest(TestCase):
 
 class ThrottleTest(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+        cache.clear()  # throttle history is keyed by reused user PKs; isolate per test
         self.user = User.objects.create_user(username="th", password="correct-horse-12")
         self.client.force_login(self.user)
         from documents import worker as _worker

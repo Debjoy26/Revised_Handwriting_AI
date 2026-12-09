@@ -124,6 +124,7 @@ export const spellingRemoveWord = (word: string) =>
   mut('/api/spelling/words/', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ word }) });
 
 export const getMe = () => get('/api/me/');
+export const deleteMe = () => mut('/api/me/', { method: 'DELETE' });
 export const patchMe = (body: any) =>
   mut('/api/me/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 

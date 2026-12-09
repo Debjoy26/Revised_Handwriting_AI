@@ -5,7 +5,10 @@ React static on Hostinger cloud. Nothing builds on the VPS except images.
 
 ## 1. Provision VPS
 
-Ubuntu 24.04, Docker Engine + Compose plugin, ports 80/443 open.
+Ubuntu 24.04, Docker Engine + Compose plugin. Firewall: 80/443 open to the
+world **only until Cloudflare fronts the host**; afterwards restrict 80/443 to
+Cloudflare IP ranges (https://www.cloudflare.com/ips/) + SSH from admin IPs
+only. Optionally skip public ports entirely with a cloudflared tunnel.
 Copy to VPS: `backend/ ocr-service/ models/ infra/compose.vps.yaml infra/Caddyfile`
 (models are read-only mounts, never baked into images).
 
@@ -33,8 +36,11 @@ docker compose -f compose.vps.yaml exec backend python manage.py createsuperuser
 ```
 
 Caddy (host or VPS edge) terminates TLS for `$API_DOMAIN` and reverse-proxies
-to `127.0.0.1:8000` (see `infra/Caddyfile`). Cookies are `Secure=None` only
-when `FRONTEND_URL=https://…`.
+to `127.0.0.1:8000` (see `infra/Caddyfile`: HSTS + secure headers included).
+Cookies are `Secure=None` only when `FRONTEND_URL=https://…`.
+Cloudflare (recommended): proxy the domain (orange cloud), TLS mode
+**Full (strict)**, WAF managed rules on, cache rule to bypass `/api/*`,
+rate-limit rule on `/api/documents/` per IP. Never use Flexible TLS.
 
 ## 4. Smoke test (from any machine)
 
@@ -65,6 +71,9 @@ backup = rollback. Frontend: re-upload previous `dist/` to cloud.
 cd frontend
 VITE_API_BASE=https://api.example.com npm run build
 # upload frontend/dist/ to the Hostinger cloud site (static, no server code)
+# SPA fallback REQUIRED on the cloud host: all unknown paths must serve
+# index.html (hash routes #/forgot, #/reset, #/privacy, #/terms break otherwise).
+# robots.txt ships in dist/ (private beta: crawlers disallowed).
 ```
 
 Verified locally (P4): `compose.vps.yaml config` renders; 10-doc batch

@@ -1,5 +1,18 @@
 # VPS API front door (frontend is on Hostinger cloud, not here).
 # Replace {$API_DOMAIN} with the VPS API hostname.
+# Caddy terminates TLS (public ACME cert) and forces HTTPS + HSTS.
+# When Cloudflare fronts this host, replace `trusted_proxies` with the
+# Cloudflare IP ranges (https://www.cloudflare.com/ips/) so logs and any
+# IP-based logic see the real visitor instead of the edge.
 {$API_DOMAIN} {
-	reverse_proxy 127.0.0.1:8000
+	header {
+		# HSTS: HTTPS only for a year, including subdomains
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Clickjacking / MIME-sniffing basics (API serves JSON/PNG only)
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+	}
+	reverse_proxy 127.0.0.1:8000 {
+		trusted_proxies private_ranges
+	}
 }

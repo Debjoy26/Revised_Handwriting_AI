@@ -101,3 +101,9 @@ SESSION_COOKIE_SAMESITE = "None" if FRONTEND_URL.startswith("https://") else "La
 SESSION_COOKIE_SECURE = FRONTEND_URL.startswith("https://")
 CSRF_COOKIE_SAMESITE = SESSION_COOKIE_SAMESITE
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
+# Behind the TLS-terminating proxy (Caddy, or Cloudflare -> Caddy), Django
+# must trust X-Forwarded-Proto to know the outer request was HTTPS.
+# Only correct because the proxy strips/sets this header and direct
+# non-proxy traffic is firewalled off (see infra/Caddyfile, docs/DEPLOY.md).
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True

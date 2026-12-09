@@ -198,6 +198,13 @@ class MeView(views.APIView):
         p.save(update_fields=["spelling_enabled", "spelling_lang"])
         return Response({"spelling_enabled": p.spelling_enabled, "spelling_lang": p.spelling_lang})
 
+    def delete(self, request):
+        """Full account deletion: user + documents + pages + dictionary (cascades)."""
+        user = request.user
+        logout(request)
+        user.delete()
+        return Response({"ok": True})
+
 
 @method_decorator(ensure_csrf_cookie, name="dispatch")
 class CsrfView(views.APIView):

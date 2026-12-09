@@ -40,7 +40,9 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 * Contracts: `recognized/no_text/busy/413` semantics; image 5 MiB / 8192 px side / 30 MP pre-decode header check.
 * Concurrency: one global OCR slot (DB claim + 10-min lease); extra runs wait, stale claims stolen.
 * Upload quotas: auth 10/min, uploads 60/hour (env-overridable `NBAI_AUTH_QUOTA`/`NBAI_UPLOAD_QUOTA`).
-* Tests: `backend/manage.py test` (28: auth/spelling/upload/prep/export/throttle), `ocr-service: python -m unittest discover -s tests` (12 pure-function).
+* Tests: `backend/manage.py test` (auth/spelling/upload/prep/export/throttle/recognize/identity), `ocr-service: python -m unittest discover -s tests` (pure-function).
+* Load budget (measured 2026-12): frontend `dist/assets` JS ~175 kB single chunk (no split needed yet); re-check if it passes 250 kB.
+* Link audit (2026-12): every `api.ts` path resolves to a backend route; every hash route (`#/`, `#/forgot`, `#/reset`, `#/privacy`, `#/terms`, unknown → not-found) handled in `App.parseHash`; cloud hosts need the SPA fallback (all paths → `index.html`), noted in `docs/DEPLOY.md`.
 * Eval: `print-900x500` exact, `handwriting-test.jpg` regression, CER/WER method, `tools/xcheck/` oracle.
 * Old Java tree frozen on disk as oracle — nothing deleted.
 

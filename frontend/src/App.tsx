@@ -2,29 +2,34 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './auth.css';
 import * as api from './api';
+import { NotFound, Privacy, Terms } from './Legal';
 import { SpellingPanel, SpellingPrefs } from './Spelling';
 import { MIN_SCORE, StrengthMeter, strengthScore } from './Strength';
 
-type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string };
+type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string } | { name: 'privacy' } | { name: 'terms' } | { name: 'notfound' };
 
 function parseHash(): View | null {
   const h = window.location.hash;
+  if (h === '#/privacy') return { name: 'privacy' };
+  if (h === '#/terms') return { name: 'terms' };
   if (h.startsWith('#/reset')) {
     const q = new URLSearchParams(h.slice('#/reset'.length));
     if (q.get('uid') && q.get('token')) return { name: 'reset', uid: q.get('uid')!, token: q.get('token')! };
+    return { name: 'notfound' };
   }
   if (h === '#/forgot') return { name: 'forgot' };
+  if (h && h !== '#' && h !== '#/') return { name: 'notfound' };
   return null;
 }
 
-function PasswordField({ value, onChange, auto, placeholder, meter }: {
-  value: string; onChange: (v: string) => void; auto: string; placeholder: string; meter?: boolean;
+function PasswordField({ value, onChange, auto, placeholder, meter, required }: {
+  value: string; onChange: (v: string) => void; auto: string; placeholder: string; meter?: boolean; required?: boolean;
 }) {
   const [show, setShow] = useState(false);
   return (
     <div className="auth-field">
       <div className="auth-row">
-        <input placeholder={placeholder} type={show ? 'text' : 'password'} autoComplete={auto}
+        <input placeholder={placeholder} type={show ? 'text' : 'password'} autoComplete={auto} required={required}
           value={value} onChange={(ev) => onChange(ev.target.value)} />
         <button type="button" className="auth-mini" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
       </div>
@@ -63,7 +68,7 @@ function Auth({ onDone }: { onDone: () => void }) {
     <div className="auth-page">
       <div className="auth-card">
         <div className="auth-brand">
-          <div className="panda">🐼</div>
+          <div className="panda" aria-hidden="true">🐼</div>
           <h1>Handwriting AI</h1>
           <p>Offline-grade OCR, now on the web. Raw stays read-only — you keep the edit.</p>
         </div>
@@ -73,14 +78,14 @@ function Auth({ onDone }: { onDone: () => void }) {
         </div>
         <form onSubmit={submit}>
           <div className="auth-field">
-            <input placeholder="username" autoComplete="username" value={u} onChange={(ev) => setU(ev.target.value)} />
+            <input placeholder="username" autoComplete="username" required value={u} onChange={(ev) => setU(ev.target.value)} />
           </div>
           {mode === 'signup' && (
             <div className="auth-field">
-              <input placeholder="email" type="email" autoComplete="email" value={e} onChange={(ev) => setE(ev.target.value)} />
+              <input placeholder="email" type="email" autoComplete="email" required value={e} onChange={(ev) => setE(ev.target.value)} />
             </div>
           )}
-          <PasswordField value={p} onChange={setP} auto={mode === 'login' ? 'current-password' : 'new-password'} placeholder="password" meter={mode === 'signup'} />
+          <PasswordField value={p} onChange={setP} auto={mode === 'login' ? 'current-password' : 'new-password'} placeholder="password" meter={mode === 'signup'} required />
           {mode === 'signup' && <button type="button" className="auth-link" onClick={suggest}>Suggest a strong one for me ✨</button>}
           {mode === 'login' && (
             <label className="auth-check">
@@ -117,7 +122,7 @@ function Forgot({ onBack }: { onBack: () => void }) {
   if (done) return (
     <div className="auth-page">
       <div className="auth-card">
-        <div className="auth-brand"><div className="panda">📬</div><h1>Check your inbox</h1></div>
+        <div className="auth-brand"><div className="panda" aria-hidden="true">📬</div><h1>Check your inbox</h1></div>
         <p className="auth-ok">If that email is registered, a reset link is on its way. Check your inbox (and spam).</p>
         <button className="auth-btn secondary" onClick={onBack}>Back to log in</button>
       </div>
@@ -126,10 +131,10 @@ function Forgot({ onBack }: { onBack: () => void }) {
   return (
     <div className="auth-page">
       <div className="auth-card">
-        <div className="auth-brand"><div className="panda">🔑</div><h1>Reset password</h1><p>We’ll email you a one-time sign-in link.</p></div>
+        <div className="auth-brand"><div className="panda" aria-hidden="true">🔑</div><h1>Reset password</h1><p>We’ll email you a one-time sign-in link.</p></div>
         <form onSubmit={submit}>
           <div className="auth-field">
-            <input placeholder="account email" type="email" autoComplete="email" value={email} onChange={(ev) => setEmail(ev.target.value)} />
+            <input placeholder="account email" type="email" autoComplete="email" required value={email} onChange={(ev) => setEmail(ev.target.value)} />
           </div>
           <button className="auth-btn" type="submit">Send reset link</button>
         </form>
@@ -156,9 +161,9 @@ function Reset({ uid, token, onDone }: { uid: string; token: string; onDone: () 
   return (
     <div className="auth-page">
       <div className="auth-card">
-        <div className="auth-brand"><div className="panda">🔑</div><h1>Choose a new password</h1><p>This link works once — pick something strong.</p></div>
+        <div className="auth-brand"><div className="panda" aria-hidden="true">🔑</div><h1>Choose a new password</h1><p>This link works once — pick something strong.</p></div>
         <form onSubmit={submit}>
-          <PasswordField value={p1} onChange={setP1} auto="new-password" placeholder="new password" meter />
+          <PasswordField value={p1} onChange={setP1} auto="new-password" placeholder="new password" meter required />
           <button className="auth-btn" type="submit" disabled={strengthScore(p1) < MIN_SCORE}>Set password</button>
         </form>
         {err && <p className="auth-error">{err}</p>}
@@ -206,7 +211,7 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
     <div>
       <h2>Documents</h2>
       <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png" disabled={busy} onChange={(e) => upload(e.target.files)} />
-      {notice && <p style={{ color: '#a60' }}>{notice}</p>}
+      {notice && <p style={{ color: '#7a4a00' }}>{notice}</p>}
       {err && <p style={{ color: 'red' }}>{err}</p>}
       <ul>
         {docs.map((d) => (
@@ -333,12 +338,17 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
       if (!String(e.message).includes('409')) setErr(e.message);
     }
   }
-  function pos(e: React.MouseEvent) {
+  function pos(clientX: number, clientY: number) {
     const img = imgRef.current!;
     const r = img.getBoundingClientRect();
     const sx = img.naturalWidth / r.width;
     const sy = img.naturalHeight / r.height;
-    return { x: Math.round((e.clientX - r.left) * sx), y: Math.round((e.clientY - r.top) * sy) };
+    return { x: Math.round((clientX - r.left) * sx), y: Math.round((clientY - r.top) * sy) };
+  }
+  function mousePos(e: React.MouseEvent) { return pos(e.clientX, e.clientY); }
+  function touchPos(e: React.TouchEvent) {
+    const t = e.touches[0] || e.changedTouches[0];
+    return pos(t.clientX, t.clientY);
   }
   function dragRect() {
     if (!drag) return null;
@@ -403,12 +413,15 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
         <img
           ref={imgRef}
           src={api.workingImageUrl(page.id, rev)}
-          alt={'page ' + page.page_no}
-          style={{ maxWidth: '100%', display: 'block', cursor: cropMode ? 'crosshair' : 'default' }}
+          alt={`Working image of page ${page.page_no} (${page.status}, ${regions.length} regions)`}
+          style={{ maxWidth: '100%', display: 'block', cursor: cropMode ? 'crosshair' : 'default', touchAction: cropMode ? 'none' : undefined }}
           onLoad={(e) => setNat({ w: (e.target as HTMLImageElement).naturalWidth, h: (e.target as HTMLImageElement).naturalHeight })}
-          onMouseDown={(e) => { if (cropMode) { const p = pos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); } }}
-          onMouseMove={(e) => { if (cropMode && drag && e.buttons === 1) { const p = pos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
-          onMouseUp={(e) => { if (cropMode && drag) { const p = pos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onMouseDown={(e) => { if (cropMode) { const p = mousePos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); } }}
+          onMouseMove={(e) => { if (cropMode && drag && e.buttons === 1) { const p = mousePos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onMouseUp={(e) => { if (cropMode && drag) { const p = mousePos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onTouchStart={(e) => { if (cropMode) { const p = touchPos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); } }}
+          onTouchMove={(e) => { if (cropMode && drag) { const p = touchPos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onTouchEnd={(e) => { if (cropMode && drag) { const p = touchPos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
           onClick={() => { if (!cropMode) setSelIdx(null); }}
         />
         {nat.w > 0 && (
@@ -468,7 +481,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
       {sel && (
         <div style={{ background: '#f7f7f7', padding: 8 }}>
           <p><b>Region #{(selIdx as number) + 1}</b> — det {Number(sel.detScore).toFixed(3)}, rec {Number(sel.recScore).toFixed(3)}</p>
-          <img src={api.regionCropUrl(page.id, selIdx as number)} alt="region crop" style={{ maxWidth: 320, border: '1px solid #999' }} />
+          <img src={api.regionCropUrl(page.id, selIdx as number)} alt={`Recognizer crop of region ${(selIdx as number) + 1}: ${String(sel.text).slice(0, 60)}`} style={{ maxWidth: 320, border: '1px solid #999' }} />
           <pre style={{ whiteSpace: 'pre-wrap' }}>{sel.text || '(empty)'}</pre>
           <button onClick={() => copyText(sel.text)}>Copy region</button>
           {' '}<button onClick={() => insertAtCaret(sel.text)}>Insert at caret</button>
@@ -582,7 +595,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       {' '}<button onClick={() => api.downloadExport(id, 'csv', labels)}>Export CSV</button>
       {' '}<button onClick={() => api.downloadExport(id, 'txt', labels)}>Export Text</button>
       {' '}<button onClick={copyCombined}>Copy combined</button>
-      {emptyPages.length > 0 && <p style={{ color: '#a60' }}>Warning: pages {emptyPages.join(', ')} contribute empty text.</p>}
+      {emptyPages.length > 0 && <p style={{ color: '#7a4a00' }}>Warning: pages {emptyPages.join(', ')} contribute empty text.</p>}
       {(doc.pages || []).map((p: any) => <PageCard key={p.id + JSON.stringify(p.prep) + spellTick} page={{ ...p, document: doc.id }} docId={doc.id} onPrep={onPrep} onPages={onPages} onDirty={onDirty} spellLang={spellLang} spellOn={spellOn} />)}
       <SpellingPrefs lang={spellLang} enabled={spellOn} onChange={async () => { try { const m = await api.getMe(); setSpellLang(m.spelling_lang); setSpellOn(m.spelling_enabled); setSpellTick((t) => t + 1); } catch { /* ignore */ } }} />
       <p><b>Combined:</b></p>
@@ -610,24 +623,50 @@ export function App() {
     setAuthed(false);
     setView({ name: 'auth' });
   }
+  async function deleteAccount() {
+    if (!confirm('Delete your account, all documents and your dictionary? This cannot be undone.')) return;
+    if (!confirm('Really delete everything? Type it out: this is permanent.')) return;
+    await api.deleteMe();
+    setAuthed(false);
+    setView({ name: 'auth' });
+  }
   function goHome() {
     window.location.hash = '';
     setView({ name: 'list' });
   }
+  const legal = (v: View) =>
+    v.name === 'privacy' ? <Privacy /> :
+    v.name === 'terms' ? <Terms /> :
+    v.name === 'notfound' ? <NotFound onHome={goHome} /> : null;
   if (authed === null) return <div>Loading…</div>;
   if (!authed) {
-    if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={() => setView({ name: 'auth' })} /></div>;
-    if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={() => { setAuthed(false); setView({ name: 'auth' }); }} /></div>;
-    return <div style={wrap}><Auth onDone={() => { setAuthed(true); setView({ name: 'list' }); }} /></div>;
+    const l = legal(view);
+    if (l) return <div style={wrap}>{l}<FooterNav /></div>;
+    if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={() => setView({ name: 'auth' })} /><FooterNav /></div>;
+    if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={() => { setAuthed(false); setView({ name: 'auth' }); }} /><FooterNav /></div>;
+    return <div style={wrap}><Auth onDone={() => { setAuthed(true); setView({ name: 'list' }); }} /><FooterNav /></div>;
   }
-  if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={goHome} /></div>;
-  if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={goHome} /></div>;
+  {
+    const l = legal(view);
+    if (l) return <div style={wrap}><p><button onClick={goHome}>Back</button></p>{l}<FooterNav /></div>;
+  }
+  if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={goHome} /><FooterNav /></div>;
+  if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={goHome} /><FooterNav /></div>;
   return (
     <div style={wrap}>
-      <p><button onClick={quit}>Log out</button></p>
+      <p><button onClick={quit}>Log out</button> <button onClick={deleteAccount} title="Delete account and all data">Delete account</button></p>
       {view.name === 'list' && <List onOpen={(id) => setView({ name: 'detail', id })} />}
       {view.name === 'detail' && <Detail id={view.id} onBack={() => setView({ name: 'list' })} />}
+      <FooterNav />
     </div>
+  );
+}
+
+function FooterNav() {
+  return (
+    <p style={{ marginTop: 32, fontSize: 12, color: '#555', textAlign: 'center' }}>
+      <a href="#/privacy">Privacy</a> · <a href="#/terms">Terms</a>
+    </p>
   );
 }
 
