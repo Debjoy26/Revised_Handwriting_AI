@@ -345,11 +345,9 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
     const sy = img.naturalHeight / r.height;
     return { x: Math.round((clientX - r.left) * sx), y: Math.round((clientY - r.top) * sy) };
   }
-  function mousePos(e: React.MouseEvent) { return pos(e.clientX, e.clientY); }
-  function touchPos(e: React.TouchEvent) {
-    const t = e.touches[0] || e.changedTouches[0];
-    return pos(t.clientX, t.clientY);
-  }
+  // Pointer events unify mouse + touch and, with capture, keep firing even
+  // when the pointer leaves the image mid-drag. Native image ghost-dragging
+  // is disabled (draggable={false} + onDragStart) so it can't steal the gesture.
   function dragRect() {
     if (!drag) return null;
     const x0 = Math.min(drag.x0, drag.x1), y0 = Math.min(drag.y0, drag.y1);
@@ -414,14 +412,24 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
           ref={imgRef}
           src={api.workingImageUrl(page.id, rev)}
           alt={`Working image of page ${page.page_no} (${page.status}, ${regions.length} regions)`}
-          style={{ maxWidth: '100%', display: 'block', cursor: cropMode ? 'crosshair' : 'default', touchAction: cropMode ? 'none' : undefined }}
+          draggable={false}
+          style={{ maxWidth: '100%', display: 'block', cursor: cropMode ? 'crosshair' : 'default', touchAction: cropMode ? 'none' : undefined, userSelect: 'none', WebkitUserSelect: 'none' }}
           onLoad={(e) => setNat({ w: (e.target as HTMLImageElement).naturalWidth, h: (e.target as HTMLImageElement).naturalHeight })}
-          onMouseDown={(e) => { if (cropMode) { const p = mousePos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); } }}
-          onMouseMove={(e) => { if (cropMode && drag && e.buttons === 1) { const p = mousePos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
-          onMouseUp={(e) => { if (cropMode && drag) { const p = mousePos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
-          onTouchStart={(e) => { if (cropMode) { const p = touchPos(e); setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y }); } }}
-          onTouchMove={(e) => { if (cropMode && drag) { const p = touchPos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
-          onTouchEnd={(e) => { if (cropMode && drag) { const p = touchPos(e); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onDragStart={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            if (!cropMode) return;
+            try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+            const p = pos(e.clientX, e.clientY);
+            setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+          }}
+          onPointerMove={(e) => {
+            if (!cropMode || !drag) return;
+            if (e.pointerType === 'mouse' && e.buttons !== 1) return;
+            const p = pos(e.clientX, e.clientY);
+            setDrag({ ...drag, x1: p.x, y1: p.y });
+          }}
+          onPointerUp={(e) => { if (cropMode && drag) { const p = pos(e.clientX, e.clientY); setDrag({ ...drag, x1: p.x, y1: p.y }); } }}
+          onPointerCancel={() => { if (cropMode) setDrag(null); }}
           onClick={() => { if (!cropMode) setSelIdx(null); }}
         />
         {nat.w > 0 && (
