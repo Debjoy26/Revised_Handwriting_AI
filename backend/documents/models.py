@@ -35,6 +35,8 @@ class Page(models.Model):
     # only if the revision is still current.
     prep_rev = models.PositiveIntegerField(default=0)
     ocr_rev = models.IntegerField(default=-1)
+    # Ground truth for evaluation (typed by the user, never auto-filled).
+    expected_text = models.TextField(blank=True, default="")
     # Slot-claim timestamp (auto_now): a "processing" claim older than the
     # lease is treated as crashed and may be stolen by another run.
     updated_at = models.DateTimeField(auto_now=True)

@@ -211,7 +211,43 @@ class WorkerFlowTest(TestCase):
             self.assertEqual(self.client.get("/api/identity/").json()["identity"], "engine-test")
 
 
-class ThrottleTest(TestCase):
+class EvalTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="ev", password="correct-horse-12")
+        self.client.force_login(self.user)
+        from documents import worker as _worker
+        self._enqueue = patch("documents.views.enqueue_document", side_effect=_worker._run_locked)
+        self._enqueue.start()
+        self.addCleanup(self._enqueue.stop)
+        self._http = patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+        self._http.start()
+        self.addCleanup(self._http.stop)
+
+    def test_eval_math_and_endpoint(self):
+        from documents.eval import cer, wer
+        self.assertEqual(cer("abc", "abc")["value"], 0.0)
+        self.assertEqual(cer("", "")["value"], 0.0)
+        self.assertAlmostEqual(cer("kitten", "sitting")["value"], 3 / 6)
+        self.assertEqual(wer("a b c", "a b c")["value"], 0.0)
+        with open(PRINT, "rb") as f:
+            r = self.client.post("/api/documents/", {"files": f})
+        self.assertEqual(r.status_code, 201)
+        doc_id = r.json()["id"]
+        pg = self.client.get(f"/api/documents/{doc_id}/").json()["pages"][0]
+        # no reference yet -> unscored
+        body = self.client.get(f"/api/documents/{doc_id}/eval/").json()
+        self.assertEqual(body["pages"], [{"page_no": 1, "scored": False}])
+        self.assertEqual(body["aggregate"]["pages_scored"], 0)
+        # exact reference -> CER/WER 0
+        self.client.patch(f"/api/pages/{pg['id']}/", {"expected_text": "Hello world 123"}, content_type="application/json")
+        body = self.client.get(f"/api/documents/{doc_id}/eval/").json()
+        self.assertEqual(body["pages"][0]["cer"], 0.0)
+        self.assertEqual(body["aggregate"]["cer"], 0.0)
+        # one-char error
+        self.client.patch(f"/api/pages/{pg['id']}/", {"expected_text": "Hello world 124"}, content_type="application/json")
+        body = self.client.get(f"/api/documents/{doc_id}/eval/").json()
+        self.assertEqual(body["pages"][0]["cer_edits"], 1)
+        self.assertEqual(body["worst_page"], 1)
     def setUp(self):
         from django.core.cache import cache
         cache.clear()  # throttle history is keyed by reused user PKs; isolate per test

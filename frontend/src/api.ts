@@ -111,6 +111,11 @@ export const regionCropUrl = (id: string, idx: number) =>
 
 export const getIdentity = () => get('/api/identity/');
 
+export const setExpected = (id: string, expected_text: string) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expected_text }) });
+
+export const getEval = (docId: string) => get('/api/documents/' + encodeURIComponent(docId) + '/eval/');
+
 export const spellingCheck = (text: string, language: string) =>
   mut('/api/spelling/check/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, language }) });
 

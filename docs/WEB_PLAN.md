@@ -44,6 +44,10 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 * Load budget (measured 2026-12): frontend `dist/assets` JS ~175 kB single chunk (no split needed yet); re-check if it passes 250 kB.
 * Link audit (2026-12): every `api.ts` path resolves to a backend route; every hash route (`#/`, `#/forgot`, `#/reset`, `#/privacy`, `#/terms`, unknown → not-found) handled in `App.parseHash`; cloud hosts need the SPA fallback (all paths → `index.html`), noted in `docs/DEPLOY.md`.
 * Eval: `print-900x500` exact, `handwriting-test.jpg` regression, CER/WER method, `tools/xcheck/` oracle.
+* In-app evaluation: type the ground truth per page (`expected_text`), open
+  Evaluate accuracy for per-page CER/WER, aggregate, and worst page. Scores raw
+  OCR only. Collect 100-200 consented pages this way before judging any
+  pipeline or model change (GO/NO-GO); never tune on ground truth.
 * Old Java tree frozen on disk as oracle — nothing deleted.
 
 ## 3. Reuse map (old work in webflow)

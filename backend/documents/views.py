@@ -16,7 +16,7 @@ from .worker import enqueue_document
 class PageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Page
-        fields = ["id", "page_no", "image", "raw_text", "edited_text", "status", "prep", "regions"]
+        fields = ["id", "page_no", "image", "raw_text", "edited_text", "status", "prep", "regions", "expected_text"]
         read_only_fields = ["id", "page_no", "image", "raw_text", "status", "prep", "regions"]
 
 
@@ -459,6 +459,28 @@ class IdentityView(APIView):
         except requests.RequestException:
             ident = "ocr unavailable"
         return Response({"identity": ident})
+
+
+class DocumentEval(generics.RetrieveAPIView):
+    """Per-page + aggregate CER/WER of raw OCR vs the page's expected text.
+
+    Pages without expected text are listed unscored. Nothing is modified.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Document.objects.filter(owner=self.request.user).prefetch_related("pages")
+
+    def retrieve(self, request, *args, **kwargs):
+        from .eval import evaluate_pages
+
+        doc = self.get_object()
+        result = evaluate_pages([
+            (p.page_no, p.raw_text, p.expected_text) for p in doc.pages.order_by("page_no")
+        ])
+        result.update({"id": str(doc.id), "filename": doc.filename})
+        return Response(result)
 
 
 def _csv_safe(value: str) -> str:

@@ -4,6 +4,7 @@ import './auth.css';
 import * as api from './api';
 import { NotFound, Privacy, Terms } from './Legal';
 import { SpellingPanel, SpellingPrefs } from './Spelling';
+import { EvalPanel } from './Eval';
 import { MIN_SCORE, StrengthMeter, strengthScore } from './Strength';
 
 type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string } | { name: 'privacy' } | { name: 'terms' } | { name: 'notfound' };
@@ -630,6 +631,18 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       <SpellingPrefs lang={spellLang} enabled={spellOn} onChange={async () => { try { const m = await api.getMe(); setSpellLang(m.spelling_lang); setSpellOn(m.spelling_enabled); setSpellTick((t) => t + 1); } catch { /* ignore */ } }} />
       <p><b>Combined:</b></p>
       <pre style={{ whiteSpace: 'pre-wrap', background: '#f4f4f4', padding: 8 }}>{combined || '(empty)'}</pre>
+      <EvalToggle docId={doc.id} pages={doc.pages || []} />
+    </div>
+  );
+}
+
+function EvalToggle({ docId, pages }: { docId: string; pages: any[] }) {
+  const [open, setOpen] = useState(false);
+  const [key, setKey] = useState(0);
+  return (
+    <div style={{ marginTop: 16 }}>
+      <button onClick={() => { setOpen(!open); setKey((k) => k + 1); }}>{open ? 'Hide accuracy' : 'Evaluate accuracy'}</button>
+      {open && <EvalPanel key={key} docId={docId} pages={pages} onChanged={() => setKey((k) => k + 1)} />}
     </div>
   );
 }
