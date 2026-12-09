@@ -199,41 +199,78 @@ def cb_j(b: str, j: int) -> str:
     return b[j - 1]
 
 
+_ALPHABET = "abcdefghijklmnopqrstuvwxyz"
+
+
+def _edits1(low: str):
+    """All strings at edit distance 1 (deletions, transpositions,
+    substitutions and insertions over a-z). Membership-tested by the caller."""
+    splits = [(low[:i], low[i:]) for i in range(len(low) + 1)]
+    deletes = [a + b[1:] for a, b in splits if b]
+    transposes = [a + b[1] + b[0] + b[2:] for a, b in splits if len(b) > 1]
+    replaces = [a + c + b[1:] for a, b in splits if b for c in _ALPHABET]
+    inserts = [a + c + b for a, b in splits for c in _ALPHABET]
+    return deletes, transposes, replaces, inserts
+
+
 def suggest(token: str, variant: str, max_n: int = 8) -> list:
-    """Ranked suggestions: (distance ≤2, ≤1 for len ≤3), transposition first,
-    first-letter unchanged, common-tier, alphabetical. Heuristic, not OCR-tuned."""
+    """Ranked suggestions: distance-1 anywhere first (transpositions before
+    other single edits), then distance ≤2 (≤1 for len ≤3); ties broken by
+    unchanged first letter, common-tier, alphabetical. Heuristic, not OCR-tuned."""
     norm = unicodedata.normalize("NFC", token.replace("\u2019", "'"))
     low = norm.lower()
     cutoff = 1 if len(low) <= 3 else 2
     d = words.get_variant(variant)
+    words_set = d["words"]
     cands = []
-    # Transpositions anywhere in the token come first.
     seen = set()
-    for i in range(len(low) - 1):
-        t = low[:i] + low[i + 1] + low[i] + low[i + 2:]
-        for form in (t, t.title() if norm.istitle() else None):
-            if form and form not in seen and form in d["words"]:
-                seen.add(form)
-                cands.append((0, 0, form))
+
+    def _add(form: str, tier: int, dist: int):
+        if not form or form in seen:
+            return
+        if form in words_set:
+            seen.add(form)
+            cands.append((tier, dist, form))
+            return
+        cand = d["lower_map"].get(form)
+        if cand is not None and cand not in seen:
+            seen.add(cand)
+            cands.append((tier, dist, cand))
+
+    # Transpositions anywhere in the token come first.
+    _, transposes, _, _ = _edits1(low)
+    for t in dict.fromkeys(transposes):
+        _add(t, 0, 1)
+    # Every other single edit, anywhere (no first-letter restriction).
+    deletes, _, replaces, inserts = _edits1(low)
+    for t in dict.fromkeys(deletes + replaces + inserts):
+        _add(t, 1, 1)
+    # Distance 2: bounded scan, same-initial bucket (desktop brute-forces all;
+    # the bucket keeps this interactive and matches in practice). Ranking puts
+    # every distance ≤1 candidate ahead of distance-2 ones, so the scan can be
+    # skipped entirely once max_n closer candidates already exist.
+    if cutoff >= 2 and len(cands) < max_n:
+        first = low[:1]
+        for w in words_set:
+            if w in seen:
+                continue
+            wl = w.lower()
+            if not wl or wl[:1] != first:
+                continue
+            if abs(len(wl) - len(low)) > cutoff:
+                continue
+            if _lev_cutoff(low, wl, cutoff) <= cutoff:
+                seen.add(w)
+                cands.append((1, 2, w))
     first = low[:1]
-    for w in d["words"]:
-        if w in seen:
-            continue
-        wl = w.lower()
-        if not wl or wl[:1] != first:
-            continue
-        if abs(len(wl) - len(low)) > cutoff:
-            continue
-        dist = _lev_cutoff(low, wl, cutoff)
-        if dist > cutoff:
-            continue
-        cands.append((1, dist, w))
+
     def rank(c):
         _, dist, w = c
         transposed = 0 if c[0] == 0 else 1
         same_first = 0 if w[:1].lower() == first else 1
         common = 0 if w.lower() in d["common"] else 1
         return (transposed, dist, same_first, common, w.lower())
+
     cands.sort(key=rank)
     out = []
     for c in cands:

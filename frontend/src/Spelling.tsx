@@ -15,7 +15,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
 }) {
   const [issues, setIssues] = useState<any[]>([]);
   const [sel, setSel] = useState<number | null>(null);
-  const [sugg, setSugg] = useState<string[]>([]);
+  const [sugg, setSugg] = useState<string[] | null>(null);
   const [custom, setCustom] = useState('');
   const [ignoredOnce, setIgnoredOnce] = useState<Set<string>>(new Set());
   const [ignoredAll, setIgnoredAll] = useState<Set<string>>(new Set());
@@ -26,7 +26,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
 
   useEffect(() => {
     setSel(null);
-    setSugg([]);
+    setSugg(null);
     if (!enabled || !text) { setIssues([]); return; }
     const id = ++checkId.current;
     const t = setTimeout(async () => {
@@ -48,7 +48,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
   async function pick(i: number) {
     setSel(i);
     onSelect(visible[i].start, visible[i].end);
-    setSugg([]);
+    setSugg(null);
     const id = ++sugId.current;
     try {
       const r = await api.spellingSuggest(visible[i].token, lang);
@@ -89,10 +89,13 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
       </ul>
       {cur && (
         <div style={{ background: '#fafafa', padding: 8 }}>
-          <p>Suggestions for <b>{cur.token}</b>:</p>
-          {sugg.map((s) => (
+          <p>Suggestions for <b>{cur.token}</b>:{sugg === null ? ' …' : ''}</p>
+          {(sugg || []).map((s) => (
             <span key={s}><button onClick={() => doReplace(s)}>{s}</button>{' '}</span>
           ))}
+          {sugg !== null && sugg.length === 0 && (
+            <p style={{ color: '#595959' }}>No close matches — check word spacing (e.g. missing spaces), or add it to your dictionary if it is correct.</p>
+          )}
           <div>
             <input placeholder="custom replacement" value={custom} onChange={(e) => setCustom(e.target.value)} />
             {' '}<button onClick={() => { if (custom) { doReplace(custom); setCustom(''); } }}>Replace with custom</button>

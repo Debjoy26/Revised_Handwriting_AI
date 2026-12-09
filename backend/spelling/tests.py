@@ -81,6 +81,15 @@ class SuggestTest(TestCase):
         for bad, good in (("recieve", "receive"), ("wich", "which"), ("teh", "the")):
             self.assertIn(good, textscan.suggest(bad, "en-US"))
 
+    def test_cross_initial_single_edit(self):
+        # "else" is edit-distance 1 from "alse" but starts with another letter:
+        # the old same-first-letter prefilter could never propose it.
+        self.assertIn("else", textscan.suggest("alse", "en-US")[:8])
+
+    def test_no_segmentation(self):
+        # Merged words have no close single-word match; the UI shows a spacing hint.
+        self.assertEqual(textscan.suggest("Whatsyour", "en-US"), [])
+
     def test_bounded(self):
         self.assertLessEqual(len(textscan.suggest("recieve", "en-US", max_n=3)), 3)
 

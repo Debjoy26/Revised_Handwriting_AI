@@ -43,6 +43,7 @@ def _verify() -> None:
 def _load_variant(variant: str):
     words: set = set()
     lower: set = set()
+    lower_map: dict = {}
     for suffix in ("", ".common"):
         name = f"{variant}{suffix}.txt"
         with open(REPO_DICT / name, encoding="utf-8") as f:
@@ -51,14 +52,16 @@ def _load_variant(variant: str):
                 if not w:
                     continue
                 words.add(w)
-                lower.add(w.lower())
+                low = w.lower()
+                lower.add(low)
+                lower_map.setdefault(low, w)
     common: set = set()
     with open(REPO_DICT / f"{variant}.common.txt", encoding="utf-8") as f:
         for line in f:
             w = line.strip()
             if w:
                 common.add(w.lower())
-    return {"words": words, "lower": lower, "common": common}
+    return {"words": words, "lower": lower, "lower_map": lower_map, "common": common}
 
 
 def _norm_lookup(token: str) -> str:
