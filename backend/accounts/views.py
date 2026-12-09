@@ -15,6 +15,16 @@ class SignupSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     password = serializers.CharField(min_length=12, write_only=True)
 
+    def validate_password(self, value):
+        from django.contrib.auth.password_validation import validate_password
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        try:
+            validate_password(value)
+        except DjangoValidationError as e:
+            raise serializers.ValidationError(list(e.messages))
+        return value
+
     def validate_username(self, value):
         if User.objects.filter(username=value).exists():
             raise serializers.ValidationError("username taken")
@@ -30,6 +40,7 @@ class SignupSerializer(serializers.Serializer):
 
 class SignupView(views.APIView):
     permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
 
     def post(self, request):
         s = SignupSerializer(data=request.data)
@@ -41,6 +52,7 @@ class SignupView(views.APIView):
 
 class LoginView(views.APIView):
     permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
 
     def post(self, request):
         user = authenticate(
@@ -61,8 +73,16 @@ class LogoutView(views.APIView):
 
 
 class MeView(views.APIView):
+    def _profile(self, user):
+        import uuid as _uuid
+        from .models import Profile
+        profile, _ = Profile.objects.get_or_create(
+            user=user, defaults={"tenant_id": str(_uuid.uuid4())}
+        )
+        return profile
+
     def get(self, request):
-        p = request.user.profile
+        p = self._profile(request.user)
         return Response({
             "username": request.user.username,
             "spelling_enabled": p.spelling_enabled,
@@ -70,7 +90,7 @@ class MeView(views.APIView):
         })
 
     def patch(self, request):
-        p = request.user.profile
+        p = self._profile(request.user)
         if "spelling_enabled" in request.data:
             p.spelling_enabled = bool(request.data["spelling_enabled"])
         lang = request.data.get("spelling_lang")

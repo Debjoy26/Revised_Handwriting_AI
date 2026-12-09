@@ -42,6 +42,7 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
   const [docs, setDocs] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
   async function refresh() {
     try {
       const d = await api.listDocuments();
@@ -54,8 +55,12 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
   async function upload(files: FileList | null) {
     if (!files || !files.length) return;
     setBusy(true);
+    setNotice('');
     try {
-      const id = await api.uploadDocument(Array.from(files));
+      const { id, skipped } = await api.uploadDocument(Array.from(files));
+      if (skipped && skipped.length) {
+        setNotice('Skipped: ' + skipped.map((s) => `${s.name} (${s.reason})`).join('; '));
+      }
       onOpen(id);
     } catch (e: any) {
       setErr(e.message);
@@ -72,6 +77,7 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
     <div>
       <h2>Documents</h2>
       <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png" disabled={busy} onChange={(e) => upload(e.target.files)} />
+      {notice && <p style={{ color: '#a60' }}>{notice}</p>}
       {err && <p style={{ color: 'red' }}>{err}</p>}
       <ul>
         {docs.map((d) => (
@@ -232,8 +238,9 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
     setErr('');
     setSelResult(null);
     try {
+      const t0 = performance.now();
       const out = await api.recognizeRect(page.id, kind, r);
-      setSelResult({ kind, ...out });
+      setSelResult({ kind, ...out, ms: Math.round(performance.now() - t0) });
     } catch (e: any) {
       setErr(e.message);
     }
@@ -261,7 +268,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
   }
   const sel = selIdx !== null ? regions[selIdx] : null;
   return (
-    <div style={{ border: '1px solid #ccc', margin: '12px 0', padding: 12 }}>
+    <div id={'page-' + page.page_no} style={{ border: '1px solid #ccc', margin: '12px 0', padding: 12 }}>
       <p>Page {page.page_no} — {page.status} (turns {prep.quarterTurnsCw || 0}, straighten {Number(prep.fineDegrees || 0).toFixed(1)}°{prep.crop ? ', cropped' : ''})</p>
       <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%' }}>
         <img
@@ -309,7 +316,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
       )}
       {selResult && (
         <div style={{ background: '#eef4ff', padding: 8, marginTop: 8 }}>
-          <b>{selResult.kind === 'line' ? 'Line' : 'Selection'} result{selResult.score !== undefined ? ` (score ${Number(selResult.score).toFixed(3)})` : ''}:</b>
+          <b>{selResult.kind === 'line' ? 'Line' : 'Selection'} result{selResult.score !== undefined ? ` (score ${Number(selResult.score).toFixed(3)}` : ''}{selResult.ms !== undefined ? `, ${selResult.ms} ms` : ''}{selResult.score !== undefined ? ')' : ''}:</b>
           <pre style={{ whiteSpace: 'pre-wrap' }}>{selResult.text || '(no text)'}</pre>
           <button onClick={() => copyText(selResult.text)}>Copy result</button>
           {' '}<button onClick={() => insertAtCaret(selResult.text)}>Insert at caret</button>
@@ -427,13 +434,21 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const combined = (doc.pages || []).map((p: any) => {
     const t = p.edited_text || p.raw_text;
     return (labels ? `--- Page ${p.page_no} ---\n` : '') + t;
-  }).join('\n');
+  }).join('\n\n');
+  function jump(no: number) {
+    document.getElementById('page-' + no)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   return (
     <div>
       <button onClick={back}>Back</button>
       <h2>{doc.filename}{anyDirty ? ' *' : ''} [{doc.status}]</h2>
       {identity && <p style={{ color: '#555', fontSize: 12 }}>{identity}</p>}
       <label><input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels (--- Page N ---)</label>
+      {(doc.pages || []).length > 1 && (
+        <span> Pages: {(doc.pages || []).map((p: any) => (
+          <button key={p.id} onClick={() => jump(p.page_no)}>{p.page_no}</button>
+        )).reduce((acc: any[], b: any, i: number) => i === 0 ? [b] : [...acc, ' ', b], [])}</span>
+      )}
       {' '}<button onClick={() => api.downloadExport(id, 'json', labels)}>Export JSON</button>
       {' '}<button onClick={() => api.downloadExport(id, 'csv', labels)}>Export CSV</button>
       {' '}<button onClick={() => api.downloadExport(id, 'txt', labels)}>Export Text</button>

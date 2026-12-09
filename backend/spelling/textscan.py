@@ -13,7 +13,9 @@ MAX_TEXT = 300_000
 MAX_ISSUES = 1000
 
 _URL = re.compile(r"^(https?://|www\.)", re.IGNORECASE)
+_URL_SPAN = re.compile(r"(https?://\S+|www\.[^\s]+)")
 _EMAIL = re.compile(r"^\S+@\S+\.\S+$")
+_EMAIL_SPAN = re.compile(r"\S+@\S+\.\S+")
 _PATH = re.compile(r"^(~?/|~/|\./|[A-Za-z]:[\\/]|\\\\|[A-Za-z]:[^\\/])")
 _DOTTED = re.compile(r"^[a-z0-9]+(\.[a-z0-9]+)+$")
 _DIGIT = re.compile(r"[0-9]")
@@ -38,24 +40,30 @@ def utf16_offset(text: str, py_index: int) -> int:
 def _tokenize(text: str):
     """Yield (start, end) python-index spans of word-ish runs.
 
-    A token is letters/marks, possibly with apostrophes or hyphens between
-    letters (e.g. don't, mother-in-law, 's possessives kept attached).
+    A token starts at a letter or digit and continues over letters, combining
+    marks and digits, keeping apostrophes/hyphens between alphanumerics
+    (don't, e-mail, mc2, 3rd). Skip rules decide what actually gets checked.
     """
-    i, n = 0, len(text)
+    n = len(text)
+
+    def _word_char(c: str) -> bool:
+        return _is_letter(c) or _is_mark(c) or c.isdigit()
+
+    i = 0
     while i < n:
-        if _is_letter(text[i]):
-            s = i
+        if not (_is_letter(text[i]) or text[i].isdigit()):
             i += 1
-            while i < n and (_is_letter(text[i]) or _is_mark(text[i])):
+            continue
+        s = i
+        i += 1
+        while i < n and _word_char(text[i]):
+            i += 1
+        # absorb internal apostrophes/hyphens between alphanumerics
+        while i < n and text[i] in ("'", "\u2019", "-", "\u2010", "\u2011") and i + 1 < n and (_is_letter(text[i + 1]) or text[i + 1].isdigit()):
+            i += 1  # the ' or -
+            while i < n and _word_char(text[i]):
                 i += 1
-            # absorb internal apostrophes/hyphens between letters: don't, e-mail
-            while i < n and text[i] in ("'", "\u2019", "-", "\u2010", "\u2011") and i + 1 < n and _is_letter(text[i + 1]):
-                i += 1  # the ' or -
-                while i < n and (_is_letter(text[i]) or _is_mark(text[i])):
-                    i += 1
-            yield s, i
-        else:
-            i += 1
+        yield s, i
 
 
 def _skip_reason(token: str) -> str | None:
@@ -115,7 +123,18 @@ def check(text: str, variant: str, personal: set | None = None) -> dict:
     issues = []
     truncated = False
     checked = skipped = 0
+    # URLs and email addresses are skipped as a whole: the tokenizer would
+    # otherwise split them into fragments (http, com) and flag the pieces.
+    skip_spans = [(m.start(), m.end()) for m in _URL_SPAN.finditer(text)]
+    skip_spans += [(m.start(), m.end()) for m in _EMAIL_SPAN.finditer(text)]
+
+    def in_skip_span(s: int, e: int) -> bool:
+        return any(s < se and e > ss for ss, se in skip_spans)
+
     for s, e in _tokenize(text):
+        if in_skip_span(s, e):
+            skipped += 1
+            continue
         token = text[s:e]
         if _skip_reason(token) is not None:
             skipped += 1

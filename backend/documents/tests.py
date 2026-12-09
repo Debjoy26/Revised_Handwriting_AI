@@ -1,0 +1,235 @@
+"""Documents tests. OCR HTTP is mocked; no ocr-service needed.
+
+Covers: per-file skip, prep validation + turn-clears-crop + 409 flow,
+Restore Raw, re-extract, export labels/no-BOM/formula guard, move/delete,
+recognize proxies, identity proxy, upload throttle.
+"""
+import time
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.test import TestCase, override_settings
+
+PRINT = r"D:\Projects1\handwritting_AI-1\src\test\resources\fixtures\print-900x500.png"
+
+
+class FakeResp:
+    def __init__(self, status_code=200, body=None):
+        self.status_code = status_code
+        self._body = body if body is not None else {}
+        self.ok = 200 <= status_code < 300
+
+    def json(self):
+        return self._body
+
+    @property
+    def content(self):
+        return b"{}"
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(f"{self.status_code}")
+
+
+OCR_OK = {
+    "outcome": "recognized",
+    "rawText": "Hello world 123",
+    "regions": [{
+        "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]],
+        "box": [0, 0, 10, 10], "text": "Hello world 123",
+        "detScore": 0.9, "recScore": 0.99,
+    }],
+}
+
+
+def mock_ocr_ok(*a, **k):
+    return FakeResp(200, OCR_OK)
+
+
+class UploadTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="up", password="correct-horse-12")
+        self.client.force_login(self.user)
+        # Inline worker + mocked OCR HTTP: the real background thread cannot
+        # share the TestCase transaction (SQLite would deadlock).
+        from documents import worker as _worker
+        self._enqueue = patch("documents.views.enqueue_document", side_effect=_worker._run_locked)
+        self._enqueue.start()
+        self.addCleanup(self._enqueue.stop)
+        self._http = patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+        self._http.start()
+        self.addCleanup(self._http.stop)
+
+    def test_skip_bad_files(self):
+        with open(PRINT, "rb") as good, open(r"C:\Users\DEBJOY\AppData\Local\Temp\opencode\p4batch\corrupt.png", "rb") as bad:
+            r = self.client.post("/api/documents/", {"files": [good, bad]})
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        body = r.json()
+        self.assertEqual(len(body["pages"]), 1)
+        self.assertEqual(len(body.get("skipped", [])), 1)
+        self.assertIn("corrupt", body["skipped"][0]["name"])
+
+    def test_all_bad_400(self):
+        with open(r"C:\Users\DEBJOY\AppData\Local\Temp\opencode\p4batch\corrupt.png", "rb") as bad:
+            r = self.client.post("/api/documents/", {"files": [bad]})
+        self.assertEqual(r.status_code, 400)
+
+    def test_oversized_rejected(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        big = SimpleUploadedFile("big.jpg", b"x" * (6 * 1024 * 1024), content_type="image/jpeg")
+        with open(PRINT, "rb") as good:
+            r = self.client.post("/api/documents/", {"files": [good, big]})
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(len(r.json()["pages"]), 1)
+        self.assertTrue(any("5 MiB" in s["reason"] for s in r.json()["skipped"]))
+
+
+class WorkerFlowTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="wf", password="correct-horse-12")
+        self.client.force_login(self.user)
+        # Run the worker inline (same thread): SQLite test DBs can't be
+        # shared with the background threads used in production.
+        from documents import worker as _worker
+        self._enqueue = patch("documents.views.enqueue_document", side_effect=_worker._run_locked)
+        self._enqueue.start()
+        self.addCleanup(self._enqueue.stop)
+
+    def _upload(self):
+        with open(PRINT, "rb") as f:
+            r = self.client.post("/api/documents/", {"files": f})
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        return r.json()["id"]
+
+    def _wait(self, doc_id, timeout=60):
+        for _ in range(timeout // 2):
+            time.sleep(2)
+            body = self.client.get(f"/api/documents/{doc_id}/").json()
+            if body["status"] in ("ready", "failed"):
+                from documents.models import Page
+                if not Page.objects.filter(document_id=doc_id, status="processing").exists():
+                    return body
+        raise AssertionError("timed out waiting for ready")
+
+    @patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+    def test_upload_ready_regions(self, _):
+        doc_id = self._upload()
+        body = self._wait(doc_id)
+        self.assertEqual(body["status"], "ready")
+        pg = body["pages"][0]
+        self.assertEqual(pg["raw_text"], "Hello world 123")
+        self.assertEqual(len(pg["regions"]), 1)
+        self.assertEqual(pg["regions"][0]["detScore"], 0.9)
+
+    @patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+    def test_prep_flow(self, _):
+        doc_id = self._upload()
+        body = self._wait(doc_id)
+        pg = body["pages"][0]
+        # invalid prep rejected
+        r = self.client.patch(f"/api/pages/{pg['id']}/prep/", {"crop": [5, 5, 5, 5]}, content_type="application/json")
+        self.assertEqual(r.status_code, 400)
+        # crop then turn: turn clears the crop
+        r = self.client.patch(f"/api/pages/{pg['id']}/prep/", {"crop": [0, 0, 100, 100]}, content_type="application/json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["prep"]["crop"], [0, 0, 100, 100])
+        r = self.client.patch(f"/api/pages/{pg['id']}/prep/", {"quarterTurnsCw": 1}, content_type="application/json")
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.json()["prep"]["crop"])
+        body = self._wait(doc_id)
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body["pages"][0]["prep"]["quarterTurnsCw"], 1)
+
+    @patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+    def test_prep_409_and_restore(self, _):
+        doc_id = self._upload()
+        body = self._wait(doc_id)
+        pg = body["pages"][0]
+        self.client.patch(f"/api/pages/{pg['id']}/", {"edited_text": "mine"}, content_type="application/json")
+        r = self.client.patch(f"/api/pages/{pg['id']}/prep/", {"fineDegrees": 2}, content_type="application/json")
+        self.assertEqual(r.status_code, 409)
+        r = self.client.patch(f"/api/pages/{pg['id']}/prep/", {"fineDegrees": 2, "confirm": True}, content_type="application/json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["edited_text"], "mine")  # edits preserved
+        body = self._wait(doc_id)
+        self.assertEqual(body["status"], "ready")
+        # restore raw
+        r = self.client.patch(f"/api/pages/{pg['id']}/restore/", {}, content_type="application/json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["edited_text"], "Hello world 123")
+
+    @patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+    def test_reextract(self, _):
+        doc_id = self._upload()
+        body = self._wait(doc_id)
+        pg = body["pages"][0]
+        self.client.patch(f"/api/pages/{pg['id']}/", {"edited_text": "mine"}, content_type="application/json")
+        self.assertEqual(self.client.patch(f"/api/pages/{pg['id']}/reextract/", {}, content_type="application/json").status_code, 409)
+        r = self.client.patch(f"/api/pages/{pg['id']}/reextract/", {"confirm": True}, content_type="application/json")
+        self.assertEqual(r.status_code, 200)
+        body = self._wait(doc_id)
+        self.assertEqual(body["status"], "ready")
+        self.assertEqual(body["pages"][0]["edited_text"], "mine")
+
+    @patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+    def test_export_move_delete(self, _):
+        doc_id = self._upload()
+        body = self._wait(doc_id)
+        # txt with labels, no BOM
+        r = self.client.get(f"/api/documents/{doc_id}/export/?as=txt&labels=1")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.content.startswith(b"--- Page 1 ---"))
+        self.assertFalse(r.content.startswith(b"\xef\xbb\xbf"))
+        # formula guard in csv
+        pg = body["pages"][0]
+        self.client.patch(f"/api/pages/{pg['id']}/", {"edited_text": "=2+2"}, content_type="application/json")
+        r = self.client.get(f"/api/documents/{doc_id}/export/?as=csv")
+        self.assertIn("'=2+2", r.content.decode())
+        # move on single page is a no-op error
+        r = self.client.patch(f"/api/documents/{doc_id}/move/", {"page_id": pg["id"], "direction": "up"}, content_type="application/json")
+        self.assertEqual(r.status_code, 400)
+        # delete page, then document is gone-empty but still exists
+        self.assertEqual(self.client.delete(f"/api/pages/{pg['id']}/delete/").status_code, 204)
+        self.assertEqual(self.client.get(f"/api/documents/{doc_id}/").json()["pages"], [])
+
+    def test_recognize_and_identity(self):
+        with patch("documents.worker.requests.post", side_effect=mock_ocr_ok):
+            doc_id = self._upload()
+            body = self._wait(doc_id)
+        pg = body["pages"][0]
+        box = pg["regions"][0]["box"]
+        abc = FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})
+        with patch("requests.post", return_value=abc):
+            r = self.client.post(f"/api/pages/{pg['id']}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json")
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["text"], "abc")
+            r = self.client.post(f"/api/pages/{pg['id']}/recognize/", {"kind": "line", "rect": box}, content_type="application/json")
+            self.assertEqual(r.status_code, 200)
+        with patch("requests.get") as get:
+            get.return_value = FakeResp(200, {"identity": "engine-test"})
+            self.assertEqual(self.client.get("/api/identity/").json()["identity"], "engine-test")
+
+
+class ThrottleTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="th", password="correct-horse-12")
+        self.client.force_login(self.user)
+        from documents import worker as _worker
+        self._enqueue = patch("documents.views.enqueue_document", side_effect=_worker._run_locked)
+        self._enqueue.start()
+        self.addCleanup(self._enqueue.stop)
+        self._http = patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
+        self._http.start()
+        self.addCleanup(self._http.stop)
+
+    @override_settings(REST_FRAMEWORK={
+        "DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteThrottle"],
+        "DEFAULT_THROTTLE_RATES": {"auth": "10/min", "uploads": "1/min"},
+    })
+    def test_upload_quota(self):
+        with open(PRINT, "rb") as f:
+            self.assertEqual(self.client.post("/api/documents/", {"files": f}).status_code, 201)
+        with open(PRINT, "rb") as f:
+            r = self.client.post("/api/documents/", {"files": f})
+        self.assertEqual(r.status_code, 429)

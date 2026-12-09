@@ -37,7 +37,10 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 * Models: `det.onnx 9.8MB + rec.onnx 21MB`, pins `28fe5895 / b8f84f0b`, `checksums.sha256`. No retrain.
 * Pipeline rules: 736/min, 4000 max, 0.2/0.45/1.4 SLOW, bicubic + rot90≥1.5, 48×320, 18710 (space 18709), drop 0.5, tilt-aware order, EXIF applied, BGR.
 * Truth rules: Raw immutable, Edited separate, recognized-empty vs unrecognized distinct, no auto-correct, accepted-only export.
-* Contracts: `recognized/no_text/busy/413` semantics; 5MiB image / 2MP / 4096px caps.
+* Contracts: `recognized/no_text/busy/413` semantics; image 5 MiB / 8192 px side / 30 MP pre-decode header check.
+* Concurrency: one global OCR slot (DB claim + 10-min lease); extra runs wait, stale claims stolen.
+* Upload quotas: auth 10/min, uploads 60/hour (env-overridable `NBAI_AUTH_QUOTA`/`NBAI_UPLOAD_QUOTA`).
+* Tests: `backend/manage.py test` (28: auth/spelling/upload/prep/export/throttle), `ocr-service: python -m unittest discover -s tests` (12 pure-function).
 * Eval: `print-900x500` exact, `handwriting-test.jpg` regression, CER/WER method, `tools/xcheck/` oracle.
 * Old Java tree frozen on disk as oracle — nothing deleted.
 
@@ -58,7 +61,7 @@ Users: `username + password` (argon2), session cookie. Superuser `createsuperuse
 
 ## 5. Uploads: whole PDF + multiple pages
 
-Frontend multi-image + one PDF picker. Backend magic sniff + header dims first. Caps v1: image 5 MiB, PDF 32 MiB / 50 pages, 2 MP/page, 4096 px/side. PDF via `PyMuPDF` render (72–300 DPI, capped so a page is ≤ ~8 MP), reject encrypted/JS/embedded/launch-action. One page = one OCR job. Private storage, never public.
+Frontend multi-image + one PDF picker. Bad files are skipped with a reason, never fatal to the batch. Backend magic sniff + header dims first. Caps v1: image 5 MiB, 8192 px side, 30 MP; PDF 32 MiB / 50 pages. PDF via `PyMuPDF` render (72–300 DPI, capped so a page is ≤ ~8 MP), reject encrypted/JS/embedded/launch-action. One page = one OCR job. Private storage, never public.
 
 ## 6. Jobs + API + UI
 

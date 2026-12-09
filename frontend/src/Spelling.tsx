@@ -20,6 +20,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
   const [ignoredOnce, setIgnoredOnce] = useState<Set<string>>(new Set());
   const [ignoredAll, setIgnoredAll] = useState<Set<string>>(new Set());
   const [wordsTick, setWordsTick] = useState(0);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     setSel(null);
@@ -34,7 +35,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
       }
     }, 400);
     return () => clearTimeout(t);
-  }, [text, textRev, lang, enabled, wordsTick]);
+  }, [text, textRev, lang, enabled, wordsTick, tick]);
 
   const visible = issues.filter((_, i) => {
     const k = issues[i].token + '@' + i;
@@ -67,11 +68,11 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
   }
 
   if (!enabled) return null;
-  if (!issues.length) return <p style={{ color: '#555' }}>Spelling: no issues.</p>;
+  if (!issues.length) return <p style={{ color: '#555' }}>Spelling: no issues. <button onClick={() => setTick((t) => t + 1)}>Recheck</button></p>;
   const cur = sel !== null ? visible[sel] : null;
   return (
     <div style={{ borderTop: '1px solid #ddd', marginTop: 8, paddingTop: 8 }}>
-      <p><b>Spelling ({visible.length}):</b></p>
+      <p><b>Spelling ({visible.length}):</b> <button onClick={() => setTick((t) => t + 1)}>Recheck</button></p>
       <ul>
         {visible.map((it: any, i: number) => (
           <li key={i}>
@@ -92,11 +93,12 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
             <input placeholder="custom replacement" value={custom} onChange={(e) => setCustom(e.target.value)} />
             {' '}<button onClick={() => { if (custom) { doReplace(custom); setCustom(''); } }}>Replace with custom</button>
           </div>
-          <div style={{ marginTop: 4 }}>
-            <button onClick={() => { setIgnoredOnce(new Set(ignoredOnce).add(cur.token + '@' + sel)); setSel(null); }}>Ignore once</button>
-            {' '}<button onClick={() => { setIgnoredAll(new Set(ignoredAll).add(cur.token)); setSel(null); }}>Ignore all</button>
-            {' '}<button onClick={() => addWord(cur.token)}>Add to dictionary</button>
-          </div>
+              <div style={{ marginTop: 4 }}>
+                <button onClick={() => { setIgnoredOnce(new Set(ignoredOnce).add(cur.token + '@' + sel)); setSel(null); }}>Ignore once</button>
+                {' '}<button onClick={() => { setIgnoredAll(new Set(ignoredAll).add(cur.token)); setSel(null); }}>Ignore all</button>
+                {' '}<button onClick={() => { setIgnoredOnce(new Set()); setIgnoredAll(new Set()); }}>Reset ignored</button>
+                {' '}<button onClick={() => addWord(cur.token)}>Add to dictionary</button>
+              </div>
         </div>
       )}
     </div>

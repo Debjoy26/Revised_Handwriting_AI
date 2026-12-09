@@ -35,6 +35,9 @@ class Page(models.Model):
     # only if the revision is still current.
     prep_rev = models.PositiveIntegerField(default=0)
     ocr_rev = models.IntegerField(default=-1)
+    # Slot-claim timestamp (auto_now): a "processing" claim older than the
+    # lease is treated as crashed and may be stolen by another run.
+    updated_at = models.DateTimeField(auto_now=True)
     # Region review (desktop parity): [{polygon:[[x,y]x4], box:[x0,y0,x1,y1],
     # text, detScore, recScore}] in working-image pixels. Raw text stays source of truth.
     regions = models.JSONField(default=list, blank=True)

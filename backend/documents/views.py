@@ -30,7 +30,7 @@ class DocumentSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "filename", "kind", "status", "error"]
 
     def get_combined_text(self, obj: Document) -> str:
-        return "\n".join(p.edited_text or p.raw_text for p in obj.pages.all())
+        return "\n\n".join(p.edited_text or p.raw_text for p in obj.pages.all())
 
 
 def _reject_encrypted(doc: "pymupdf.Document") -> None:
@@ -40,12 +40,50 @@ def _reject_encrypted(doc: "pymupdf.Document") -> None:
         raise ValueError("PDFs with embedded files are rejected")
 
 
+def _validate_image(name: str, data: bytes) -> str | None:
+    """Pre-decode guard for one uploaded image. Returns a skip reason or None.
+
+    Mirrors the desktop Add Images policy: unusable files are listed and
+    skipped, never silently dropped and never fatal to the batch.
+    """
+    import io
+
+    from PIL import Image as PilImage
+    from PIL import UnidentifiedImageError
+
+    if len(data) > settings.MAX_IMAGE_BYTES:
+        return f"larger than {settings.MAX_IMAGE_BYTES // (1024 * 1024)} MiB"
+    if len(data) == 0:
+        return "empty file"
+    try:
+        with PilImage.open(io.BytesIO(data)) as img:
+            fmt, (w, h) = img.format, img.size  # header only: no raster decoded yet
+            if fmt not in ("JPEG", "PNG"):
+                return "unsupported format (JPEG/PNG only)"
+            if max(w, h) > settings.MAX_IMAGE_SIDE:
+                return f"larger than {settings.MAX_IMAGE_SIDE}px per side"
+            if w * h > settings.MAX_IMAGE_PIXELS:
+                return "more than {:.0f} megapixels".format(settings.MAX_IMAGE_PIXELS / 1e6)
+            img.load()  # full decode: catches truncation/corruption
+    except (UnidentifiedImageError, OSError, ValueError):
+        return "unreadable or not a JPEG/PNG image"
+    return None
+
+
 class DocumentListCreate(generics.ListCreateAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = DocumentSerializer
+    throttle_scope = "uploads"
 
     def get_queryset(self):
         return Document.objects.filter(owner=self.request.user).prefetch_related("pages")
+
+    def create(self, request, *args, **kwargs):
+        self._skipped: list = []
+        resp = super().create(request, *args, **kwargs)
+        if self._skipped:
+            resp.data["skipped"] = self._skipped
+        return resp
 
     def perform_create(self, serializer):
         files = self.request.FILES.getlist("files")
@@ -54,34 +92,53 @@ class DocumentListCreate(generics.ListCreateAPIView):
         first = files[0]
         is_pdf = first.name.lower().endswith(".pdf") or first.content_type == "application/pdf"
         kind = "pdf" if (is_pdf and len(files) == 1) else "images"
-        if is_pdf:
-            if first.size > settings.MAX_PDF_BYTES:
+        if kind == "pdf":
+            data = first.read()
+            if len(data) > settings.MAX_PDF_BYTES:
                 raise serializers.ValidationError("PDF too large")
-        for f in files if not is_pdf else []:
-            if f.size > settings.MAX_IMAGE_BYTES:
-                raise serializers.ValidationError(f"image too large: {f.name}")
-        doc = serializer.save(owner=self.request.user, filename=first.name, kind=kind)
-        try:
-            if kind == "pdf":
-                self._ingest_pdf(doc, first)
+            doc = serializer.save(owner=self.request.user, filename=first.name, kind=kind)
+            try:
+                self._ingest_pdf_bytes(doc, data)
+            except ValueError as e:
+                doc.status, doc.error = "failed", str(e)
+                doc.save(update_fields=["status", "error"])
+                raise serializers.ValidationError(str(e))
+            enqueue_document(doc.pk)
+            return
+        # images: validate each file up front; skip bad ones with a reason
+        # instead of failing the whole batch (desktop Add Images parity).
+        valid: list = []
+        for f in files:
+            data = f.read()
+            reason = _validate_image(f.name, data)
+            if reason is None:
+                valid.append((f.name, data))
             else:
-                self._ingest_images(doc, files)
-        except ValueError as e:
-            doc.status, doc.error = "failed", str(e)
-            doc.save(update_fields=["status", "error"])
-            raise serializers.ValidationError(str(e))
+                self._skipped.append({"name": f.name, "reason": reason})
+        if not valid:
+            raise serializers.ValidationError(
+                {"non_field_errors": ["no usable images"], "skipped": self._skipped}
+            )
+        doc = serializer.save(owner=self.request.user, filename=first.name, kind=kind)
+        self._ingest_image_bytes(doc, valid)
         enqueue_document(doc.pk)
 
     def _ingest_images(self, doc: Document, files) -> None:
         from django.core.files.base import ContentFile
-        for i, f in enumerate(files, start=1):
+        self._ingest_image_bytes(doc, [(f.name, f.read()) for f in files])
+
+    def _ingest_image_bytes(self, doc: Document, items) -> None:
+        from django.core.files.base import ContentFile
+        for i, (name, data) in enumerate(items, start=1):
             page = Page(document=doc, page_no=i, status="queued")
-            page.image.save(f.name, ContentFile(f.read()))
+            page.image.save(name, ContentFile(data))
             page.save()
 
     def _ingest_pdf(self, doc: Document, uploaded) -> None:
+        self._ingest_pdf_bytes(doc, uploaded.read())
+
+    def _ingest_pdf_bytes(self, doc: Document, data: bytes) -> None:
         from django.core.files.base import ContentFile
-        data = uploaded.read()
         pdf = pymupdf.open(stream=data, filetype="pdf")
         try:
             _reject_encrypted(pdf)

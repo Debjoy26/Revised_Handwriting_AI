@@ -9,6 +9,7 @@ pip install -r requirements.txt
 python manage.py migrate
 python manage.py createsuperuser   # superuser sees everything in /admin/
 python manage.py runserver         # :8000, frontend proxies /api here
+python manage.py test              # unit + api tests (inline worker, mocked OCR HTTP)
 ```
 
 Env: `OCR_SERVICE_URL=http://127.0.0.1:8001` (Day-1: Java sidecar, later: `ocr-service/`).

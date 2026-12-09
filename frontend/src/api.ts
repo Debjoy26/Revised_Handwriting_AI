@@ -57,14 +57,14 @@ export const logout = () => mut('/api/logout/', { method: 'POST' });
 
 export const listDocuments = () => get('/api/documents/');
 
-export async function uploadDocument(files: File[]): Promise<string> {
+export async function uploadDocument(files: File[]): Promise<{ id: string; skipped?: { name: string; reason: string }[] }> {
   const t = await csrfToken();
   const fd = new FormData();
   for (const f of files) fd.append('files', f, f.name);
   const res = await fetch(API_BASE + '/api/documents/', { method: 'POST', body: fd, credentials: 'include', headers: { 'X-CSRFToken': t } });
   if (!res.ok) throw new Error('upload ' + res.status);
   const data = await res.json();
-  return data.id as string;
+  return data as { id: string; skipped?: { name: string; reason: string }[] };
 }
 
 export const fetchDocument = (id: string) => get('/api/documents/' + encodeURIComponent(id) + '/');

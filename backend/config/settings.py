@@ -35,6 +35,14 @@ ROOT_URLCONF = "config.urls"
 STATIC_URL = "static/"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+REST_FRAMEWORK = {
+    "DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteThrottle"],
+    "DEFAULT_THROTTLE_RATES": {
+        "auth": os.environ.get("NBAI_AUTH_QUOTA", "10/min"),
+        "uploads": os.environ.get("NBAI_UPLOAD_QUOTA", "60/hour"),
+    },
+}
 TEMPLATES = [    {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
         "DIRS": [],
@@ -46,7 +54,15 @@ TEMPLATES = [    {
         ]},
     }
 ]
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "db.sqlite3"}}
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "db.sqlite3",
+        # Single-file DB + background OCR thread: wait on write locks
+        # instead of failing fast under brief contention.
+        "OPTIONS": {"timeout": 30},
+    }
+}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.Argon2PasswordHasher"] + [
@@ -58,6 +74,8 @@ AUTH_PASSWORD_VALIDATORS = [
 
 OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://127.0.0.1:8001")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_SIDE = int(os.environ.get("NBAI_MAX_SIDE", 8192))
+MAX_IMAGE_PIXELS = int(os.environ.get("NBAI_MAX_PIXELS", 30_000_000))
 MAX_PDF_BYTES = 32 * 1024 * 1024
 MAX_PDF_PAGES = 50
 

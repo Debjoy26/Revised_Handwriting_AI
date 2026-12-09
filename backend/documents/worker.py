@@ -1,22 +1,30 @@
 """DB-polled thread worker (v1, no Celery): one ocr-service call per queued page.
 
-Stale-result guard: Page.prep_rev bumps on every prep change; Page.ocr_rev
-records which revision was processed. A page is (re)processed while
-ocr_rev != prep_rev, and its result is written only if the revision is still
-current (conditional UPDATE). Concurrent runs therefore converge on the
-latest prep instead of last-writer-wins on stale pixels.
+Two guards, mirroring the desktop JobTicket + single inference slot:
+1. Revision guard: Page.prep_rev bumps on every prep change; Page.ocr_rev records
+   which revision was processed. A result is stored only if its revision is still
+   current (conditional UPDATE), so rapid changes converge on the latest prep.
+2. Single OCR slot: a page is processed only after claiming the global slot
+   (no other page "processing") inside one transaction; stale claims older than
+   the lease are stolen. This keeps native ORT memory bounded and works across
+   processes (gunicorn workers), not just threads.
 """
+import datetime
 import logging
 import threading
+import time
 
 import requests
 from django.conf import settings
-from django.db import close_old_connections
+from django.db import close_old_connections, transaction
+from django.utils import timezone
 
 log = logging.getLogger(__name__)
 
-# Serialize document runs in-process to avoid duplicate OCR work; correctness
-# comes from the revision guards, so a missed lock would only waste time.
+SLOT_LEASE_SECONDS = int(getattr(settings, "OCR_SLOT_LEASE_SECONDS", 600))
+
+# Serialize runs in-process too, so the common single-process case never
+# even contends on the DB slot. Correctness comes from the guards above.
 _RUN_LOCK = threading.Lock()
 
 
@@ -32,6 +40,40 @@ def _run(doc_id: str) -> None:
     close_old_connections()
 
 
+def _claim_slot(page_pk) -> str:
+    """Try to claim the global OCR slot for a page. Returns done|claimed|wait.
+
+    - done: page already processed for its current prep (or gone).
+    - claimed: we now hold the slot (status -> processing, lease renewed).
+    - wait: another page holds a fresh claim; caller should sleep and retry.
+    Stale claims (older than the lease) are stealable, so a crashed run
+    cannot wedge the queue for longer than the lease.
+    """
+    from .models import Page
+
+    cutoff = timezone.now() - datetime.timedelta(seconds=SLOT_LEASE_SECONDS)
+    with transaction.atomic():
+        try:
+            p = Page.objects.select_for_update().get(pk=page_pk)
+        except Page.DoesNotExist:
+            return "done"
+        if p.ocr_rev == p.prep_rev:
+            return "done"
+        other_busy = (
+            Page.objects.filter(status="processing")
+            .exclude(pk=p.pk)
+            .exclude(updated_at__lt=cutoff)
+            .exists()
+        )
+        if other_busy:
+            return "wait"
+        if p.status == "processing" and p.updated_at >= cutoff:
+            return "wait"  # fresh claim held by some run (possibly a duplicate of this one)
+        p.status = "processing"
+        p.save(update_fields=["status", "updated_at"])
+        return "claimed"
+
+
 def _run_locked(doc_id: str) -> None:
     from .models import Document, Page
 
@@ -40,9 +82,19 @@ def _run_locked(doc_id: str) -> None:
     except Document.DoesNotExist:
         return
     for page in doc.pages.order_by("page_no"):
+        while True:
+            res = _claim_slot(page.pk)
+            if res == "done":
+                break
+            if res == "claimed":
+                break
+            log.info("ocr slot busy, page %s waiting", page.pk)
+            time.sleep(2)
         p = Page.objects.get(pk=page.pk)
         if p.ocr_rev == p.prep_rev:
-            continue  # already processed for the current prep
+            continue  # finished meanwhile (or nothing to do)
+        if p.status != "processing":
+            continue  # lost it; another pass will converge
         outcome, raw, regions = _ocr_page(p)
         # Store only if no newer prep arrived mid-flight.
         updated = Page.objects.filter(pk=p.pk, prep_rev=p.prep_rev).update(
@@ -53,7 +105,7 @@ def _run_locked(doc_id: str) -> None:
     # Reconcile the document.
     current = list(doc.pages.order_by("page_no"))
     if any(p.ocr_rev != p.prep_rev for p in current):
-        enqueue_document(doc_id)  # a newer prep arrived; run again
+        enqueue_document(doc_id)  # a newer prep arrived mid-run; converge
         return
     ok = sum(1 for p in current if p.status in ("recognized", "no_text"))
     failed = sum(1 for p in current if p.status == "failed")
