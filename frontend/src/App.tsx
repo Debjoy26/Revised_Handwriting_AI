@@ -404,9 +404,14 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
     onPages();
   }
   const sel = selIdx !== null ? regions[selIdx] : null;
+  const working = page.status === 'queued' || page.status === 'processing';
+  const pill = page.status === 'recognized' || page.status === 'no_text' ? 'ok' : page.status === 'failed' ? 'bad' : 'busy';
   return (
     <div id={'page-' + page.page_no} style={{ border: '1px solid #ccc', margin: '12px 0', padding: 12 }}>
-      <p>Page {page.page_no} — {page.status} (turns {prep.quarterTurnsCw || 0}, straighten {Number(prep.fineDegrees || 0).toFixed(1)}°{prep.crop ? ', cropped' : ''})</p>
+      <p>Page {page.page_no}
+        <span className={'status-pill ' + pill}>{working && <span className="spin" aria-hidden="true" />}{page.status === 'no_text' ? 'no text' : page.status}</span>
+        <span style={{ color: '#595959' }}> (turns {prep.quarterTurnsCw || 0}, straighten {Number(prep.fineDegrees || 0).toFixed(1)}°{prep.crop ? ', cropped' : ''})</span>
+      </p>
       <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%' }}>
         <img
           ref={imgRef}
@@ -587,6 +592,9 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   if (err) return <div><button onClick={back}>Back</button><p style={{ color: 'red' }}>{err}</p></div>;
   if (!doc) return <div>Loading…</div>;
   const emptyPages = (doc.pages || []).filter((p: any) => !(p.edited_text || p.raw_text)).map((p: any) => p.page_no);
+  const totalPages = (doc.pages || []).length;
+  const donePages = (doc.pages || []).filter((p: any) => !['queued', 'processing'].includes(p.status)).length;
+  const busy = doc.status === 'processing';
   const combined = (doc.pages || []).map((p: any) => {
     const t = p.edited_text || p.raw_text;
     return (labels ? `--- Page ${p.page_no} ---\n` : '') + t;
@@ -598,6 +606,14 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
     <div>
       <button onClick={back}>Back</button>
       <h2>{doc.filename}{anyDirty ? ' *' : ''} [{doc.status}]</h2>
+      {busy && (
+        <div role="status" aria-live="polite" style={{ background: '#eef4ff', border: '1px solid #bcd6ff', borderRadius: 10, padding: '10px 12px', margin: '8px 0' }}>
+          <span className="spin" aria-hidden="true" /> Recognizing… {donePages} of {totalPages} pages done. This page refreshes automatically.
+          <div style={{ background: '#d4e4ff', borderRadius: 6, height: 8, marginTop: 8 }}>
+            <div style={{ background: '#0078ff', borderRadius: 6, height: 8, width: totalPages ? Math.round((donePages / totalPages) * 100) + '%' : '0%', transition: 'width .5s' }} />
+          </div>
+        </div>
+      )}
       {identity && <p style={{ color: '#555', fontSize: 12 }}>{identity}</p>}
       <label><input type="checkbox" checked={labels} onChange={(e) => setLabels(e.target.checked)} /> Labels (--- Page N ---)</label>
       {(doc.pages || []).length > 1 && (
