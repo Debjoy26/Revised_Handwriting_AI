@@ -16,17 +16,40 @@ function parseHash(): View | null {
   return null;
 }
 
+function PasswordField({ value, onChange, auto, placeholder, meter }: {
+  value: string; onChange: (v: string) => void; auto: string; placeholder: string; meter?: boolean;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <span>
+      <input placeholder={placeholder} type={show ? 'text' : 'password'} autoComplete={auto}
+        value={value} onChange={(ev) => onChange(ev.target.value)} />
+      <button type="button" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
+      {meter && <StrengthMeter password={value} />}
+    </span>
+  );
+}
+
 function Auth({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [u, setU] = useState('');
   const [e, setE] = useState('');
   const [p, setP] = useState('');
+  const [remember, setRemember] = useState(true);
   const [err, setErr] = useState('');
+  async function suggest() {
+    try {
+      const r = await api.suggestPassphrase();
+      setP(r.passphrase);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
   async function submit(ev: React.FormEvent) {
     ev.preventDefault();
     setErr('');
     try {
-      if (mode === 'login') await api.login(u, p);
+      if (mode === 'login') await api.login(u, p, remember);
       else await api.signup(u, e, p);
       onDone();
     } catch (e: any) {
@@ -38,10 +61,11 @@ function Auth({ onDone }: { onDone: () => void }) {
       <h1>Handwriting AI</h1>
       <p>Raw OCR stays read-only. Edit a copy per page.</p>
       <form onSubmit={submit}>
-        <input placeholder="username" value={u} onChange={(ev) => setU(ev.target.value)} />
-        {mode === 'signup' && <input placeholder="email" type="email" value={e} onChange={(ev) => setE(ev.target.value)} />}
-        <input placeholder="password" type="password" value={p} onChange={(ev) => setP(ev.target.value)} />
-        {mode === 'signup' && <StrengthMeter password={p} />}
+        <input placeholder="username" autoComplete="username" value={u} onChange={(ev) => setU(ev.target.value)} />
+        {mode === 'signup' && <input placeholder="email" type="email" autoComplete="email" value={e} onChange={(ev) => setE(ev.target.value)} />}
+        <PasswordField value={p} onChange={setP} auto={mode === 'login' ? 'current-password' : 'new-password'} placeholder="password" meter={mode === 'signup'} />
+        {mode === 'signup' && <span> <button type="button" onClick={suggest}>Suggest one for me</button></span>}
+        {mode === 'login' && <label><input type="checkbox" checked={remember} onChange={(ev) => setRemember(ev.target.checked)} /> Keep me signed in</label>}
         <button type="submit" disabled={mode === 'signup' && strengthScore(p) < MIN_SCORE}>{mode === 'login' ? 'Log in' : 'Sign up'}</button>
       </form>
       <button onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>
@@ -97,8 +121,7 @@ function Reset({ uid, token, onDone }: { uid: string; token: string; onDone: () 
     <div>
       <h1>Choose a new password</h1>
       <form onSubmit={submit}>
-        <input placeholder="new password" type="password" value={p1} onChange={(ev) => setP1(ev.target.value)} />
-        <StrengthMeter password={p1} />
+        <PasswordField value={p1} onChange={setP1} auto="new-password" placeholder="new password" meter />
         <button type="submit" disabled={strengthScore(p1) < MIN_SCORE}>Set password</button>
       </form>
       {err && <p style={{ color: 'red' }}>{err}</p>}

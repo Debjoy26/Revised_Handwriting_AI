@@ -71,6 +71,13 @@ class LoginView(views.APIView):
         if user is None:
             return Response({"detail": "invalid credentials"}, status=401)
         login(request, user)
+        # "Keep me signed in" unchecked -> session dies with the browser.
+        # Coerce: multipart forms send booleans as strings ("False" is truthy).
+        remember = request.data.get("remember", True)
+        if isinstance(remember, str):
+            remember = remember.strip().lower() not in ("", "0", "false", "no", "off")
+        if not remember:
+            request.session.set_expiry(0)
         return Response({"username": user.username})
 
 
@@ -78,6 +85,27 @@ class LogoutView(views.APIView):
     def post(self, request):
         logout(request)
         return Response({"ok": True})
+
+
+class PassphraseView(views.APIView):
+    """Suggest a strong but typable passphrase: 3 common words + 2 digits.
+
+    Long (16+ chars, 3 classes) so it scores Strong, but plain words so it
+    is easy to type and remember. No account needed; throttled like auth.
+    """
+
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
+
+    def get(self, request):
+        import random
+
+        from spelling.words import get_variant
+
+        common = [w for w in get_variant("en-US")["common"] if w.isalpha() and 4 <= len(w) <= 8]
+        Words = random.SystemRandom().sample(common, 3)
+        phrase = "-".join(Words) + f"-{random.SystemRandom().randrange(10, 100)}"
+        return Response({"passphrase": phrase})
 
 
 class PasswordResetRequestView(views.APIView):

@@ -74,3 +74,26 @@ class AuthTest(TestCase):
         # login with the new password
         r = self.client.post("/api/login/", {"username": "rr", "password": "brand-new-horse-34"})
         self.assertEqual(r.status_code, 200)
+
+    def test_passphrase_suggestion_is_strong(self):
+        from accounts.validators import MIN_SCORE, score
+        r = self.client.get("/api/password/suggest/")
+        self.assertEqual(r.status_code, 200)
+        phrase = r.json()["passphrase"]
+        self.assertGreaterEqual(score(phrase), MIN_SCORE)
+        self.assertRegex(phrase, r"^[a-z]+-[a-z]+-[a-z]+-\d{2}$")
+
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
+    def test_remember_me(self):
+        import json
+
+        self.client.post("/api/signup/", {"username": "rm", "email": "rm@example.com", "password": "Good-horse-99"})
+        self.client.logout()
+        # NOTE: JSON body — multipart would turn False into the string "False".
+        self.client.post("/api/login/", json.dumps({"username": "rm", "password": "Good-horse-99", "remember": False}),
+                         content_type="application/json")
+        self.assertTrue(self.client.session.get_expire_at_browser_close())
+        self.client.logout()
+        self.client.post("/api/login/", json.dumps({"username": "rm", "password": "Good-horse-99", "remember": True}),
+                         content_type="application/json")
+        self.assertFalse(self.client.session.get_expire_at_browser_close())
