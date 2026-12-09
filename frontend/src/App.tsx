@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as api from './api';
 import { SpellingPanel, SpellingPrefs } from './Spelling';
+import { MIN_SCORE, StrengthMeter, strengthScore } from './Strength';
 
 type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string };
 
@@ -29,7 +30,7 @@ function Auth({ onDone }: { onDone: () => void }) {
       else await api.signup(u, e, p);
       onDone();
     } catch (e: any) {
-      setErr(e.message + (mode === 'signup' ? ' (12+ chars, not common, needs an email)' : ''));
+      setErr(e.message + (mode === 'signup' ? ' (needs a Good-strength password + an email)' : ''));
     }
   }
   return (
@@ -40,7 +41,8 @@ function Auth({ onDone }: { onDone: () => void }) {
         <input placeholder="username" value={u} onChange={(ev) => setU(ev.target.value)} />
         {mode === 'signup' && <input placeholder="email" type="email" value={e} onChange={(ev) => setE(ev.target.value)} />}
         <input placeholder="password" type="password" value={p} onChange={(ev) => setP(ev.target.value)} />
-        <button type="submit">{mode === 'login' ? 'Log in' : 'Sign up'}</button>
+        {mode === 'signup' && <StrengthMeter password={p} />}
+        <button type="submit" disabled={mode === 'signup' && strengthScore(p) < MIN_SCORE}>{mode === 'login' ? 'Log in' : 'Sign up'}</button>
       </form>
       <button onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>
         Switch to {mode === 'login' ? 'sign up' : 'log in'}
@@ -95,8 +97,9 @@ function Reset({ uid, token, onDone }: { uid: string; token: string; onDone: () 
     <div>
       <h1>Choose a new password</h1>
       <form onSubmit={submit}>
-        <input placeholder="new password (12+ chars)" type="password" value={p1} onChange={(ev) => setP1(ev.target.value)} />
-        <button type="submit">Set password</button>
+        <input placeholder="new password" type="password" value={p1} onChange={(ev) => setP1(ev.target.value)} />
+        <StrengthMeter password={p1} />
+        <button type="submit" disabled={strengthScore(p1) < MIN_SCORE}>Set password</button>
       </form>
       {err && <p style={{ color: 'red' }}>{err}</p>}
     </div>

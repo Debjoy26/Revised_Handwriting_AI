@@ -14,7 +14,7 @@ from .models import Profile
 class SignupSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     email = serializers.EmailField()
-    password = serializers.CharField(min_length=12, write_only=True)
+    password = serializers.CharField(min_length=8, write_only=True)
 
     def validate_password(self, value):
         from django.contrib.auth.password_validation import validate_password

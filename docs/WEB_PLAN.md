@@ -57,7 +57,7 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 
 ## 4. Auth (simple)
 
-Users: `username + password` (argon2, full Django validators: similarity, 12+ chars, common, numeric), unique email at signup, session cookie. Superuser `createsuperuser` sees all in `/admin/` (Document/Page, raw readonly). App scoped by `tenant_id`; admin bypass audited. No invites/OIDC/TOTP in v1.
+Users: `username + password` (argon2; validators: similarity, 8+ chars, common/numeric lists, **strength meter score ≥ Good** — length + character variety, no fixed 12-char rule), unique email at signup, session cookie. Superuser `createsuperuser` sees all in `/admin/` (Document/Page, raw readonly). App scoped by `tenant_id`; admin bypass audited. No invites/OIDC/TOTP in v1.
 
 Forgot password: email link (decision, not SMS — no phone provider needed).
 `POST /api/password/reset/` always 200s (no account enumeration); valid

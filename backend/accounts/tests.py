@@ -35,6 +35,17 @@ class AuthTest(TestCase):
         self.assertEqual(r.status_code, 400)  # common password
 
     @override_settings(REST_FRAMEWORK=AUTH_RATES)
+    def test_password_strength_levels(self):
+        # 8 lowercase only -> Weak, rejected
+        r = self.client.post("/api/signup/", {"username": "s1", "email": "s1@example.com", "password": "abcdefgh"})
+        self.assertEqual(r.status_code, 400)
+        # 9 chars, 3 classes -> Fair, still rejected
+        r = self.client.post("/api/signup/", {"username": "s2", "email": "s2@example.com", "password": "Abcdefgh1"})
+        self.assertEqual(r.status_code, 400)
+        # 13 chars, 3 classes -> Good, accepted
+        r = self.client.post("/api/signup/", {"username": "s3", "email": "s3@example.com", "password": "Good-horse-99"})
+        self.assertEqual(r.status_code, 200, r.content[:200])
+
     def test_password_reset_flow(self):
         self.client.post("/api/signup/", {"username": "rr", "email": "rr@example.com", "password": "correct-horse-12"})
         self.client.logout()
