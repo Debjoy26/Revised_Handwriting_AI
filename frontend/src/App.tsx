@@ -7,16 +7,18 @@ import { SpellingPanel, SpellingPrefs } from './Spelling';
 import { EvalPanel } from './Eval';
 import { MIN_SCORE, StrengthMeter, strengthScore } from './Strength';
 
-type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string } | { name: 'privacy' } | { name: 'terms' } | { name: 'notfound' };
+type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string } | { name: 'verify'; uid: string; token: string } | { name: 'privacy' } | { name: 'terms' } | { name: 'notfound' };
 
 function parseHash(): View | null {
   const h = window.location.hash;
   if (h === '#/privacy') return { name: 'privacy' };
   if (h === '#/terms') return { name: 'terms' };
-  if (h.startsWith('#/reset')) {
-    const q = new URLSearchParams(h.slice('#/reset'.length));
-    if (q.get('uid') && q.get('token')) return { name: 'reset', uid: q.get('uid')!, token: q.get('token')! };
-    return { name: 'notfound' };
+  for (const [prefix, name] of [['#/reset', 'reset'], ['#/verify', 'verify']] as const) {
+    if (h.startsWith(prefix)) {
+      const q = new URLSearchParams(h.slice(prefix.length));
+      if (q.get('uid') && q.get('token')) return { name, uid: q.get('uid')!, token: q.get('token')! } as View;
+      return { name: 'notfound' };
+    }
   }
   if (h === '#/forgot') return { name: 'forgot' };
   if (h && h !== '#' && h !== '#/') return { name: 'notfound' };
@@ -47,6 +49,8 @@ function Auth({ onDone }: { onDone: () => void }) {
   const [remember, setRemember] = useState(true);
   const [agree, setAgree] = useState(false);
   const [err, setErr] = useState('');
+  const [pending, setPending] = useState(false);
+  const [unverified, setUnverified] = useState(false);
   async function suggest() {
     try {
       const r = await api.suggestPassphrase();
@@ -58,17 +62,43 @@ function Auth({ onDone }: { onDone: () => void }) {
   async function submit(ev: React.FormEvent) {
     ev.preventDefault();
     setErr('');
+    setUnverified(false);
     if (mode === 'signup' && !agree) {
       setErr('Please accept the Privacy Policy and Terms to create an account.');
       return;
     }
     try {
-      if (mode === 'login') await api.login(u, p, remember);
-      else await api.signup(u, e, p, true);
-      onDone();
+      if (mode === 'login') {
+        await api.login(u, p, remember);
+        onDone();
+      } else {
+        await api.signup(u, e, p, true);
+        setPending(true);  // account exists but inactive: verify via the email link
+      }
     } catch (e: any) {
+      if (String(e.message).includes('403')) setUnverified(true);
       setErr(e.message + (mode === 'signup' ? ' (needs a Good-strength password + an email)' : ''));
     }
+  }
+  async function resend() {
+    setErr('');
+    try {
+      await api.resendVerification(e);
+      setErr('Verification email re-sent — check your inbox (and spam).');
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  }
+  if (pending && mode === 'signup') {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <div className="auth-brand"><div className="panda" aria-hidden="true">📬</div><h1>Check your inbox</h1></div>
+          <p className="auth-ok">Account created for <b>{u}</b>. Click the verification link we sent to <b>{e}</b> to activate it, then log in.</p>
+          <button className="auth-btn secondary" onClick={() => { setPending(false); setMode('login'); }}>Back to log in</button>
+        </div>
+      </div>
+    );
   }
   return (
     <div className="auth-page">
@@ -113,6 +143,9 @@ function Auth({ onDone }: { onDone: () => void }) {
           {mode === 'login' && <button className="auth-link" onClick={() => { window.location.hash = '#/forgot'; }}>Forgot password?</button>}
         </div>
         {err && <p className="auth-error">{err}</p>}
+        {unverified && mode === 'login' && (
+          <p>Didn't get the email? <button className="auth-link" onClick={resend}>Re-send verification link</button></p>
+        )}
       </div>
     </div>
   );
@@ -179,6 +212,23 @@ function Reset({ uid, token, onDone }: { uid: string; token: string; onDone: () 
           <button className="auth-btn" type="submit" disabled={strengthScore(p1) < MIN_SCORE}>Set password</button>
         </form>
         {err && <p className="auth-error">{err}</p>}
+      </div>
+    </div>
+  );
+}
+
+function Verify({ uid, token, onDone }: { uid: string; token: string; onDone: () => void }) {
+  const [state, setState] = useState<'working' | 'ok' | 'bad'>('working');
+  useEffect(() => {
+    api.verifyEmail(uid, token).then(() => setState('ok')).catch(() => setState('bad'));
+  }, []);
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="auth-brand"><div className="panda" aria-hidden="true">✉️</div><h1>Email verification</h1></div>
+        {state === 'working' && <p>Verifying…</p>}
+        {state === 'ok' && (<><p className="auth-ok">Email verified — your account is active.</p><button className="auth-btn" onClick={() => { window.location.hash = ''; onDone(); }}>Log in</button></>)}
+        {state === 'bad' && (<><p className="auth-error">This link is invalid or expired.</p><button className="auth-btn secondary" onClick={() => { window.location.hash = ''; onDone(); }}>Back</button></>)}
       </div>
     </div>
   );
@@ -698,6 +748,7 @@ export function App() {
     if (l) return <div style={wrap}>{l}<FooterNav /></div>;
     if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={() => setView({ name: 'auth' })} /><FooterNav /></div>;
     if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={() => { setAuthed(false); setView({ name: 'auth' }); }} /><FooterNav /></div>;
+    if (view.name === 'verify') return <div style={wrap}><Verify uid={view.uid} token={view.token} onDone={() => { setAuthed(false); setView({ name: 'auth' }); }} /><FooterNav /></div>;
     return <div style={wrap}><Auth onDone={() => { setAuthed(true); setView({ name: 'list' }); }} /><FooterNav /></div>;
   }
   {
@@ -706,6 +757,7 @@ export function App() {
   }
   if (view.name === 'forgot') return <div style={wrap}><Forgot onBack={goHome} /><FooterNav /></div>;
   if (view.name === 'reset') return <div style={wrap}><Reset uid={view.uid} token={view.token} onDone={goHome} /><FooterNav /></div>;
+  if (view.name === 'verify') return <div style={wrap}><Verify uid={view.uid} token={view.token} onDone={goHome} /><FooterNav /></div>;
   return (
     <div style={wrap}>
       <p><button onClick={quit}>Log out</button> <button onClick={deleteAccount} title="Delete account and all data">Delete account</button></p>

@@ -49,9 +49,32 @@ class SignupSerializer(serializers.Serializer):
             username=validated_data["username"],
             email=validated_data["email"],
             password=validated_data["password"],
+            is_active=False,  # activated by the email-verification link
         )
         Profile.objects.create(user=user, tenant_id=str(uuid.uuid4()), terms_accepted_at=timezone.now())
+        self._send_verification(user)
         return user
+
+    @staticmethod
+    def _send_verification(user):
+        from django.conf import settings
+        from django.core.mail import send_mail
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        from .tokens import verify_token_generator
+
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = verify_token_generator.make_token(user)
+        link = settings.FRONTEND_URL.rstrip("/") + f"/#/verify?uid={uid}&token={token}"
+        send_mail(
+            "Verify your Handwriting AI email",
+            f"Welcome! Confirm this address to activate your account:\n{link}\n"
+            "If you did not sign up, ignore this email.",
+            settings.DEFAULT_FROM_EMAIL,
+            [user.email],
+            fail_silently=False,
+        )
 
 
 class SignupView(views.APIView):
@@ -62,8 +85,12 @@ class SignupView(views.APIView):
         s = SignupSerializer(data=request.data)
         s.is_valid(raise_exception=True)
         user = s.save()
-        login(request, user)
-        return Response({"username": user.username})
+        from audit.models import log
+        log(request, "signup", user.username, user=user)
+        return Response({
+            "username": user.username,
+            "detail": "account created — check your email for the verification link",
+        })
 
 
 class LoginView(views.APIView):
@@ -77,7 +104,16 @@ class LoginView(views.APIView):
             password=request.data.get("password"),
         )
         if user is None:
-            return Response({"detail": "invalid credentials"}, status=401)
+            from audit.models import log
+            log(request, "login_failed", str(request.data.get("username", ""))[:150])
+            return Response({"detail": "invalid credentials", "code": "invalid"}, status=401)
+        if not user.is_active:
+            from audit.models import log
+            log(request, "login_blocked_unverified", user.username, user=user)
+            return Response(
+                {"detail": "email not verified — check your inbox for the verification link", "code": "unverified"},
+                status=403,
+            )
         login(request, user)
         # "Keep me signed in" unchecked -> session dies with the browser.
         # Coerce: multipart forms send booleans as strings ("False" is truthy).
@@ -86,11 +122,15 @@ class LoginView(views.APIView):
             remember = remember.strip().lower() not in ("", "0", "false", "no", "off")
         if not remember:
             request.session.set_expiry(0)
+        from audit.models import log
+        log(request, "login", user.username, user=user)
         return Response({"username": user.username})
 
 
 class LogoutView(views.APIView):
     def post(self, request):
+        from audit.models import log
+        log(request, "logout")
         logout(request)
         return Response({"ok": True})
 
@@ -143,6 +183,8 @@ class PasswordResetRequestView(views.APIView):
                 [user.email],
                 fail_silently=False,
             )
+            from audit.models import log
+            log(request, "password_reset_requested", user.username, user=user)
         return Response({"ok": True})
 
 
@@ -174,6 +216,57 @@ class PasswordResetConfirmView(views.APIView):
             return Response({"detail": list(e.messages)}, status=400)
         user.set_password(new_password)
         user.save(update_fields=["password"])
+        from audit.models import log
+        log(request, "password_reset_completed", user.username, user=user)
+        return Response({"ok": True})
+
+
+def _user_from_uid_token(uid_b64: str, token: str, generator):
+    from django.utils.encoding import force_str
+    from django.utils.http import urlsafe_base64_decode
+
+    try:
+        uid = force_str(urlsafe_base64_decode(uid_b64 or ""))
+        user = User.objects.get(pk=uid)
+    except (User.DoesNotExist, ValueError, TypeError):
+        return None
+    if not generator.check_token(user, token or ""):
+        return None
+    return user
+
+
+class VerifyEmailView(views.APIView):
+    """Activate an account with the uid+token from the verification email."""
+
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        from .tokens import verify_token_generator
+
+        user = _user_from_uid_token(request.data.get("uid", ""), request.data.get("token", ""), verify_token_generator)
+        if user is None:
+            return Response({"detail": "invalid or expired link"}, status=400)
+        if not user.is_active:
+            user.is_active = True
+            user.save(update_fields=["is_active"])
+        from audit.models import log
+        log(request, "email_verified", user.username, user=user)
+        return Response({"ok": True})
+
+
+class ResendVerificationView(views.APIView):
+    """Re-send the verification mail. Always 200 (no account enumeration)."""
+
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = "auth"
+
+    def post(self, request):
+        user = User.objects.filter(email__iexact=str(request.data.get("email", "")).strip()).first()
+        if user is not None and not user.is_active:
+            SignupSerializer._send_verification(user)
+        from audit.models import log
+        log(request, "verification_resent" if user is not None and not user.is_active else "verification_resend_skip")
         return Response({"ok": True})
 
 
@@ -208,6 +301,8 @@ class MeView(views.APIView):
 
     def delete(self, request):
         """Full account deletion: user + documents + pages + dictionary (cascades)."""
+        from audit.models import log
+        log(request, "account_deleted", request.user.username)
         user = request.user
         logout(request)
         user.delete()

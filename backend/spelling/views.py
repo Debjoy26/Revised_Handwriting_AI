@@ -77,6 +77,8 @@ class WordsView(APIView):
         except serializers.ValidationError as e:
             return Response({"detail": str(e)}, status=400)
         PersonalWord.objects.get_or_create(user=request.user, word=w)
+        from audit.models import log
+        log(request, "word_added", w)
         return Response({"word": w}, status=201)
 
     def delete(self, request):
@@ -85,4 +87,6 @@ class WordsView(APIView):
         except serializers.ValidationError as e:
             return Response({"detail": str(e)}, status=400)
         PersonalWord.objects.filter(user=request.user, word=w).delete()
+        from audit.models import log
+        log(request, "word_removed", w)
         return Response({"ok": True})

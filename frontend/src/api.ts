@@ -59,6 +59,10 @@ export const requestReset = (email: string) =>
   mut('/api/password/reset/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
 export const confirmReset = (uid: string, token: string, new_password: string) =>
   mut('/api/password/reset/confirm/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, token, new_password }) });
+export const verifyEmail = (uid: string, token: string) =>
+  mut('/api/verify-email/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, token }) });
+export const resendVerification = (email: string) =>
+  mut('/api/verify-email/resend/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
 
 export const listDocuments = () => get('/api/documents/');
 

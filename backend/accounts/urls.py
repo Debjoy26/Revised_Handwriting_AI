@@ -10,4 +10,6 @@ urlpatterns = [
     path("password/suggest/", views.PassphraseView.as_view()),
     path("password/reset/", views.PasswordResetRequestView.as_view()),
     path("password/reset/confirm/", views.PasswordResetConfirmView.as_view()),
+    path("verify-email/", views.VerifyEmailView.as_view()),
+    path("verify-email/resend/", views.ResendVerificationView.as_view()),
 ]

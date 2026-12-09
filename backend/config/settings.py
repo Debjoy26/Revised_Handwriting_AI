@@ -19,6 +19,7 @@ INSTALLED_APPS = [
     "accounts",
     "documents",
     "spelling",
+    "audit",
 ]
 
 MIDDLEWARE = [
@@ -43,6 +44,10 @@ REST_FRAMEWORK = {
         "uploads": os.environ.get("NBAI_UPLOAD_QUOTA", "60/hour"),
     },
 }
+# AllowAllUsers: authenticate() must RETURN inactive users so the login view
+# can tell "wrong password" (401) apart from "email not verified" (403).
+# is_active is still enforced — just by our code, with a clear message.
+AUTHENTICATION_BACKENDS = ["django.contrib.auth.backends.AllowAllUsersModelBackend"]
 TEMPLATES = [    {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
         "DIRS": [],
@@ -68,8 +73,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.Argon2PasswordHasher"] + [
     "django.contrib.auth.hashers.PBKDF2PasswordHasher",
 ]
-AUTH_PASSWORD_VALIDATORS = [
-    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+AUTH_PASSWORD_VALIDATORS = [    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "accounts.validators.StrengthValidator"},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},

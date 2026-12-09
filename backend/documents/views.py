@@ -83,6 +83,8 @@ class DocumentListCreate(generics.ListCreateAPIView):
         resp = super().create(request, *args, **kwargs)
         if self._skipped:
             resp.data["skipped"] = self._skipped
+        from audit.models import log
+        log(request, "document_created", f'{resp.data.get("id")} {resp.data.get("filename", "")}')
         return resp
 
     def perform_create(self, serializer):
@@ -176,9 +178,13 @@ class PageUpdate(generics.UpdateAPIView):
         return Page.objects.filter(document__owner=self.request.user)
 
     def perform_update(self, serializer):
+        from audit.models import log
         serializer.save()
-        if "edited_text" in (self.request.data or {}):
+        if "edited_text" in self.request.data:
             Page.objects.filter(pk=serializer.instance.pk).update(edited_dirty=True)
+            log(self.request, "page_edited", str(serializer.instance.pk))
+        if "expected_text" in self.request.data:
+            log(self.request, "expected_text_set", str(serializer.instance.pk))
 
 
 class PagePrepUpdate(generics.UpdateAPIView):
@@ -228,6 +234,8 @@ class PagePrepUpdate(generics.UpdateAPIView):
                 {"detail": "page has edits; confirm to discard results", "code": "confirm_overwrite"},
                 status=409,
             )
+        from audit.models import log as audit_log
+        audit_log(request, "prep_changed", f"{page.pk} {new_prep}")
         page.prep = new_prep
         page.prep_rev = (page.prep_rev or 0) + 1
         page.raw_text = ""
@@ -302,6 +310,11 @@ class DocumentDelete(generics.DestroyAPIView):
     def get_queryset(self):
         return Document.objects.filter(owner=self.request.user)
 
+    def perform_destroy(self, instance):
+        from audit.models import log
+        log(self.request, "document_deleted", f"{instance.pk} {instance.filename}")
+        super().perform_destroy(instance)
+
 
 class PageDelete(generics.DestroyAPIView):
     permission_classes = [permissions.IsAuthenticated]
@@ -310,6 +323,8 @@ class PageDelete(generics.DestroyAPIView):
         return Page.objects.filter(document__owner=self.request.user)
 
     def perform_destroy(self, instance):
+        from audit.models import log
+        log(self.request, "page_deleted", str(instance.pk))
         doc = instance.document
         super().perform_destroy(instance)
         for i, p in enumerate(doc.pages.order_by("page_no"), start=1):
@@ -330,6 +345,8 @@ class PageRestore(generics.UpdateAPIView):
 
     def update(self, request, *args, **kwargs):
         page = self.get_object()
+        from audit.models import log
+        log(request, "page_restored", str(page.pk))
         page.edited_text = page.raw_text
         page.edited_dirty = False  # restored to pristine
         page.save(update_fields=["edited_text", "edited_dirty"])
@@ -347,6 +364,8 @@ class PageReextract(generics.UpdateAPIView):
         return Page.objects.filter(document__owner=self.request.user)
 
     def update(self, request, *args, **kwargs):
+        from audit.models import log
+
         page = self.get_object()
         if page.edited_dirty and not request.data.get("confirm"):
             return Response(
@@ -362,6 +381,7 @@ class PageReextract(generics.UpdateAPIView):
         page.document.status = "processing"
         page.document.error = ""
         page.document.save(update_fields=["status", "error"])
+        log(request, "page_reextracted", str(page.pk))
         enqueue_document(page.document_id)
         return Response(self.get_serializer(page).data)
 
@@ -376,7 +396,9 @@ class DocumentMovePage(generics.UpdateAPIView):
         return Document.objects.filter(owner=self.request.user).prefetch_related("pages")
 
     def update(self, request, *args, **kwargs):
+        from audit.models import log
         doc = self.get_object()
+        log(request, "pages_moved", str(doc.pk))
         try:
             page_id = str(request.data.get("page_id", ""))
             direction = request.data.get("direction")
@@ -510,6 +532,8 @@ class DocumentExport(generics.RetrieveAPIView):
 
         doc = self.get_object()
         fmt = request.query_params.get("as", "json")  # NOTE: `format` is reserved by DRF formatters
+        from audit.models import log
+        log(request, "export", f"{doc.pk} {fmt}")
         labels = request.query_params.get("labels", "") in ("1", "true", "yes")
         rows = [
             {

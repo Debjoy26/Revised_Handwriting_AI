@@ -1,4 +1,4 @@
-"""Accounts tests: signup/login/me/prefs + password reset."""
+"""Accounts tests: signup + email verification, login gate, reset flow, prefs."""
 import re
 
 from django.contrib.auth.models import User
@@ -9,22 +9,44 @@ AUTH_RATES = {"DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteThrottle"], "
 
 
 class AuthTest(TestCase):
+    def _signup(self, username, email="x@example.com", password="correct-horse-12", **kw):
+        body = {"username": username, "email": email, "password": password, "accept_terms": True}
+        body.update(kw)
+        return self.client.post("/api/signup/", body)
+
+    def _verify_latest(self):
+        m = re.search(r"#/verify\?uid=(\S+)&token=(\S+)", mail.outbox[-1].body)
+        assert m, mail.outbox[-1].body if mail.outbox else "no email sent"
+        return self.client.post("/api/verify-email/", {"uid": m.group(1), "token": m.group(2)})
+
     @override_settings(REST_FRAMEWORK=AUTH_RATES)
     def test_signup_login_me(self):
-        r = self.client.post("/api/signup/", {"username": "u1", "email": "u1@example.com", "password": "correct-horse-12", "accept_terms": True})
+        r = self._signup("u1", "u1@example.com")
         self.assertEqual(r.status_code, 200, r.content[:200])
         self.assertEqual(User.objects.filter(username="u1").count(), 1)
-        self.client.logout()
+        # inactive until the email link is used
+        self.assertFalse(User.objects.get(username="u1").is_active)
+        self.assertEqual(len(mail.outbox), 1)
+        # login blocked before verification (403, not 401: credentials are right)
+        r = self.client.post("/api/login/", {"username": "u1", "password": "correct-horse-12"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.json().get("code"), "unverified")
+        # verify, then login works
+        self.assertEqual(self._verify_latest().status_code, 200)
+        self.assertTrue(User.objects.get(username="u1").is_active)
         r = self.client.post("/api/login/", {"username": "u1", "password": "wrong"})
         self.assertEqual(r.status_code, 401)
-        r = self.client.post("/api/login/", {"username": "u1", "password": "correct-horse-12", "accept_terms": True})
+        r = self.client.post("/api/login/", {"username": "u1", "password": "correct-horse-12"})
         self.assertEqual(r.status_code, 200)
         me = self.client.get("/api/me/").json()
         self.assertEqual((me["username"], me["spelling_lang"], me["spelling_enabled"]), ("u1", "en-US", True))
+        # bad/used verify link rejected
+        r = self.client.post("/api/verify-email/", {"uid": "x", "token": "y"})
+        self.assertEqual(r.status_code, 400)
 
     @override_settings(REST_FRAMEWORK=AUTH_RATES)
     def test_signup_duplicate_and_short_password(self):
-        self.client.post("/api/signup/", {"username": "u2", "email": "u2@example.com", "password": "correct-horse-12", "accept_terms": True})
+        self._signup("u2", "u2@example.com")
         r = self.client.post("/api/signup/", {"username": "u2", "email": "u2b@example.com", "password": "correct-horse-12", "accept_terms": True})
         self.assertEqual(r.status_code, 400)
         r = self.client.post("/api/signup/", {"username": "u2c", "email": "u2@example.com", "password": "correct-horse-12", "accept_terms": True})
@@ -54,23 +76,24 @@ class AuthTest(TestCase):
         self.assertEqual(r.status_code, 400)  # explicitly declined
         r = self.client.post("/api/signup/", {"username": "nt", "email": "nt@example.com", "password": "Good-horse-99", "accept_terms": True})
         self.assertEqual(r.status_code, 200, r.content[:200])
-        from django.contrib.auth.models import User
         u = User.objects.get(username="nt")
         self.assertIsNotNone(u.profile.terms_accepted_at)
 
-
-        self.client.post("/api/signup/", {"username": "rr", "email": "rr@example.com", "password": "correct-horse-12", "accept_terms": True})
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
+    def test_password_reset_flow(self):
+        self._signup("rr", "rr@example.com")
+        self._verify_latest()
         self.client.logout()
         # unknown email: still 200, no email sent (no account enumeration)
         r = self.client.post("/api/password/reset/", {"email": "nobody@example.com"})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(len(mail.outbox), 1)  # only the signup email
         # known email: link mailed
         r = self.client.post("/api/password/reset/", {"email": "rr@example.com"})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(mail.outbox), 1)
-        m = re.search(r"#/reset\?uid=(\S+)&token=(\S+)", mail.outbox[0].body)
-        self.assertIsNotNone(m, mail.outbox[0].body)
+        self.assertEqual(len(mail.outbox), 2)
+        m = re.search(r"#/reset\?uid=(\S+)&token=(\S+)", mail.outbox[-1].body)
+        self.assertIsNotNone(m, mail.outbox[-1].body)
         uid, token = m.group(1), m.group(2)
         # bad link rejected
         r = self.client.post("/api/password/reset/confirm/", {"uid": uid, "token": "bad", "new_password": "brand-new-horse-34"})
@@ -86,6 +109,9 @@ class AuthTest(TestCase):
         # login with the new password
         r = self.client.post("/api/login/", {"username": "rr", "password": "brand-new-horse-34"})
         self.assertEqual(r.status_code, 200)
+        # verify and reset tokens are not interchangeable
+        r = self.client.post("/api/verify-email/", {"uid": uid, "token": token})
+        self.assertEqual(r.status_code, 400)
 
     def test_passphrase_suggestion_is_strong(self):
         from accounts.validators import MIN_SCORE, score
@@ -99,7 +125,8 @@ class AuthTest(TestCase):
     def test_remember_me(self):
         import json
 
-        self.client.post("/api/signup/", {"username": "rm", "email": "rm@example.com", "password": "Good-horse-99", "accept_terms": True})
+        self._signup("rm", "rm@example.com", "Good-horse-99")
+        self._verify_latest()
         self.client.logout()
         # NOTE: JSON body — multipart would turn False into the string "False".
         self.client.post("/api/login/", json.dumps({"username": "rm", "password": "Good-horse-99", "remember": False}),
@@ -117,7 +144,9 @@ class AuthTest(TestCase):
         from documents.models import Document
         from spelling.models import PersonalWord
 
-        self.client.post("/api/signup/", {"username": "bye", "email": "bye@example.com", "password": "Good-horse-99", "accept_terms": True})
+        self._signup("bye", "bye@example.com", "Good-horse-99")
+        self._verify_latest()
+        self.assertEqual(self.client.post("/api/login/", {"username": "bye", "password": "Good-horse-99"}).status_code, 200)
         user = User.objects.get(username="bye")
         PersonalWord.objects.create(user=user, word="Debjoy")
         with patch("documents.views.enqueue_document", side_effect=_worker._run_locked), patch(
@@ -136,3 +165,17 @@ class AuthTest(TestCase):
         self.assertFalse(PersonalWord.objects.filter(user_id=user.pk).exists())
         r = self.client.post("/api/login/", {"username": "bye", "password": "Good-horse-99", "accept_terms": True})
         self.assertEqual(r.status_code, 401)
+
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
+    def test_resend_verification(self):
+        self._signup("rs", "rs@example.com")
+        n = len(mail.outbox)
+        self.assertEqual(self.client.post("/api/verify-email/resend/", {"email": "rs@example.com"}).status_code, 200)
+        self.assertEqual(len(mail.outbox), n + 1)
+        # unknown email: still 200, nothing sent
+        self.assertEqual(self.client.post("/api/verify-email/resend/", {"email": "nobody@example.com"}).status_code, 200)
+        self.assertEqual(len(mail.outbox), n + 1)
+        # already verified: no new mail
+        self._verify_latest()
+        self.client.post("/api/verify-email/resend/", {"email": "rs@example.com"})
+        self.assertEqual(len(mail.outbox), n + 1)
