@@ -34,10 +34,33 @@ def enqueue_document(doc_id) -> None:
 
 
 def _run(doc_id: str) -> None:
+    from .models import Document, Page
+
     close_old_connections()
-    with _RUN_LOCK:
-        _run_locked(doc_id)
-    close_old_connections()
+    try:
+        with _RUN_LOCK:
+            _run_locked(doc_id)
+    except Exception as e:
+        # Never die silently: a stuck "processing" page that polls forever is
+        # worse than a clear failure. Record what happened and fail the doc.
+        from django.db import models as dj_models
+
+        log.warning("ocr worker crashed for document %s: %r", doc_id, e)
+        try:
+            doc = Document.objects.get(pk=doc_id)
+            current = list(doc.pages.order_by("page_no"))
+            stuck = [p for p in current if p.ocr_rev != p.prep_rev]
+            if stuck:
+                Page.objects.filter(pk__in=[p.pk for p in stuck]).update(
+                    status="failed", raw_text="", regions=[], ocr_rev=dj_models.F("prep_rev"),
+                )
+            doc.status = "failed"
+            doc.error = f"worker error: {type(e).__name__}: {e}"[:500]
+            doc.save(update_fields=["status", "error"])
+        except Exception:
+            pass
+    finally:
+        close_old_connections()
 
 
 def _claim_slot(page_pk) -> str:

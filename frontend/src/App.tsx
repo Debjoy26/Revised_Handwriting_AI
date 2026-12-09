@@ -596,6 +596,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const [spellLang, setSpellLang] = useState('en-US');
   const [spellOn, setSpellOn] = useState(true);
   const [spellTick, setSpellTick] = useState(0);
+  const [gaveUp, setGaveUp] = useState(false);
   const anyDirty = Object.values(dirty).some(Boolean);
   useEffect(() => {
     document.title = (doc ? doc.filename : 'Handwriting AI') + (anyDirty ? ' *' : '');
@@ -611,9 +612,17 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
     }
   }
   function watch() {
+    let polls = 0;
     const t = setInterval(async () => {
+      polls += 1;
       const d = await refresh(true);
-      if (d && (d.status === 'ready' || d.status === 'failed')) clearInterval(t);
+      if (d && (d.status === 'ready' || d.status === 'failed')) { clearInterval(t); return; }
+      if (polls >= 150) {
+        // ~5 minutes: stop hammering and say so. The job keeps running
+        // server-side; the user can check back manually.
+        clearInterval(t);
+        setGaveUp(true);
+      }
     }, 2000);
     return () => clearInterval(t);
   }
@@ -624,6 +633,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
     return watch();
   }, [id]);
   async function onPrep() {
+    setGaveUp(false);
     const d = await refresh();
     if (d) watch();
   }
@@ -668,12 +678,18 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
     <div>
       <button onClick={back}>Back</button>
       <h2>{doc.filename}{anyDirty ? ' *' : ''} [{doc.status}]</h2>
-      {busy && (
+      {busy && !gaveUp && (
         <div role="status" aria-live="polite" style={{ background: '#eef4ff', border: '1px solid #bcd6ff', borderRadius: 10, padding: '10px 12px', margin: '8px 0' }}>
           <span className="spin" aria-hidden="true" /> Recognizing… {donePages} of {totalPages} pages done. This page refreshes automatically.
           <div style={{ background: '#d4e4ff', borderRadius: 6, height: 8, marginTop: 8 }}>
             <div style={{ background: '#0078ff', borderRadius: 6, height: 8, width: totalPages ? Math.round((donePages / totalPages) * 100) + '%' : '0%', transition: 'width .5s' }} />
           </div>
+        </div>
+      )}
+      {busy && gaveUp && (
+        <div role="status" style={{ background: '#fff8e6', border: '1px solid #e3c878', borderRadius: 10, padding: '10px 12px', margin: '8px 0' }}>
+          Still working after a few minutes — this photo is large, so OCR is taking a while. Nothing is stuck on your end; the server keeps going.
+          {' '}<button onClick={() => { setGaveUp(false); refresh().then((d) => { if (d && d.status !== 'ready' && d.status !== 'failed') watch(); }); }}>Check again</button>
         </div>
       )}
       {identity && <p style={{ color: '#555', fontSize: 12 }}>{identity}</p>}
