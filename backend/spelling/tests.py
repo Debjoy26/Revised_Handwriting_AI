@@ -48,6 +48,10 @@ class ScanTest(TestCase):
         self.assertEqual(r["issues"], [])
         self.assertGreater(r["tokensSkipped"], 5)
 
+    def test_skips_paths(self):
+        r = textscan.check(r"open C:\docs\file.txt then \\srv\share and ~/notes/x plus /abs/path", "en-US")
+        self.assertEqual(r["issues"], [], r["issues"])
+
     def test_capitalized_kind(self):
         issues = textscan.check("Debjoy", "en-US")["issues"]
         self.assertEqual(len(issues), 1)

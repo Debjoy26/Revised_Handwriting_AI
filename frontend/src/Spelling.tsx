@@ -21,15 +21,18 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
   const [ignoredAll, setIgnoredAll] = useState<Set<string>>(new Set());
   const [wordsTick, setWordsTick] = useState(0);
   const [tick, setTick] = useState(0);
+  const checkId = React.useRef(0);
+  const sugId = React.useRef(0);
 
   useEffect(() => {
     setSel(null);
     setSugg([]);
     if (!enabled || !text) { setIssues([]); return; }
+    const id = ++checkId.current;
     const t = setTimeout(async () => {
       try {
         const r = await api.spellingCheck(text, lang);
-        setIssues(r.issues || []);
+        if (id === checkId.current) setIssues(r.issues || []);  // drop stale: key changed underneath
       } catch {
         /* spelling never blocks editing */
       }
@@ -46,9 +49,10 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
     setSel(i);
     onSelect(visible[i].start, visible[i].end);
     setSugg([]);
+    const id = ++sugId.current;
     try {
       const r = await api.spellingSuggest(visible[i].token, lang);
-      setSugg(r.suggestions || []);
+      if (id === sugId.current) setSugg(r.suggestions || []);
     } catch {
       /* leave empty */
     }

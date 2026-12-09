@@ -16,6 +16,9 @@ _URL = re.compile(r"^(https?://|www\.)", re.IGNORECASE)
 _URL_SPAN = re.compile(r"(https?://\S+|www\.[^\s]+)")
 _EMAIL = re.compile(r"^\S+@\S+\.\S+$")
 _EMAIL_SPAN = re.compile(r"\S+@\S+\.\S+")
+# Whole-path spans (the tokenizer would otherwise split them into flaggable
+# fragments like "C" or "docs"): Windows drive/UNC + Unix absolute/home/~/./.
+_PATH_SPAN = re.compile(r"[A-Za-z]:[\\/][^\s]*|\\\\[^\s]*|(?<![\w])(~?/[^\s]*|\./[^\s]*)")
 _PATH = re.compile(r"^(~?/|~/|\./|[A-Za-z]:[\\/]|\\\\|[A-Za-z]:[^\\/])")
 _DOTTED = re.compile(r"^[a-z0-9]+(\.[a-z0-9]+)+$")
 _DIGIT = re.compile(r"[0-9]")
@@ -127,6 +130,7 @@ def check(text: str, variant: str, personal: set | None = None) -> dict:
     # otherwise split them into fragments (http, com) and flag the pieces.
     skip_spans = [(m.start(), m.end()) for m in _URL_SPAN.finditer(text)]
     skip_spans += [(m.start(), m.end()) for m in _EMAIL_SPAN.finditer(text)]
+    skip_spans += [(m.start(), m.end()) for m in _PATH_SPAN.finditer(text)]
 
     def in_skip_span(s: int, e: int) -> bool:
         return any(s < se and e > ss for ss, se in skip_spans)
