@@ -51,22 +51,28 @@ def _validate_image(name: str, data: bytes) -> str | None:
     from PIL import Image as PilImage
     from PIL import UnidentifiedImageError
 
+    try:
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+    except ImportError:
+        pass
+
     if len(data) > settings.MAX_IMAGE_BYTES:
-        return f"larger than {settings.MAX_IMAGE_BYTES // (1024 * 1024)} MiB"
+        return f"larger than {settings.MAX_IMAGE_BYTES // (1024 * 1024)} MiB — try a smaller photo or lower resolution"
     if len(data) == 0:
         return "empty file"
     try:
         with PilImage.open(io.BytesIO(data)) as img:
             fmt, (w, h) = img.format, img.size  # header only: no raster decoded yet
-            if fmt not in ("JPEG", "PNG"):
-                return "unsupported format (JPEG/PNG only)"
+            if fmt not in ("JPEG", "PNG", "HEIF", "HEIC", "MPO"):
+                return "unsupported format (JPEG/PNG/HEIC only)"
             if max(w, h) > settings.MAX_IMAGE_SIDE:
                 return f"larger than {settings.MAX_IMAGE_SIDE}px per side"
             if w * h > settings.MAX_IMAGE_PIXELS:
                 return "more than {:.0f} megapixels".format(settings.MAX_IMAGE_PIXELS / 1e6)
             img.load()  # full decode: catches truncation/corruption
     except (UnidentifiedImageError, OSError, ValueError):
-        return "unreadable or not a JPEG/PNG image"
+        return "unreadable or not a JPEG/PNG/HEIC image"
     return None
 
 
@@ -114,7 +120,8 @@ class DocumentListCreate(generics.ListCreateAPIView):
             data = f.read()
             reason = _validate_image(f.name, data)
             if reason is None:
-                valid.append((f.name, data))
+                iname, idata = _normalize_image(f.name, data)
+                valid.append((iname, idata))
             else:
                 self._skipped.append({"name": f.name, "reason": reason})
         if not valid:
@@ -126,8 +133,12 @@ class DocumentListCreate(generics.ListCreateAPIView):
         enqueue_document(doc.pk)
 
     def _ingest_images(self, doc: Document, files) -> None:
-        from django.core.files.base import ContentFile
-        self._ingest_image_bytes(doc, [(f.name, f.read()) for f in files])
+        items = []
+        for f in files:
+            data = f.read()
+            name, norm = _normalize_image(f.name, data)
+            items.append((name, norm))
+        self._ingest_image_bytes(doc, items)
 
     def _ingest_image_bytes(self, doc: Document, items) -> None:
         from django.core.files.base import ContentFile
@@ -511,6 +522,28 @@ class DocumentEval(generics.RetrieveAPIView):
         ])
         result.update({"id": str(doc.id), "filename": doc.filename})
         return Response(result)
+
+
+def _normalize_image(name: str, data: bytes) -> tuple:
+    """Convert phone HEIC/HEIF photos to JPEG so the rest of the pipeline
+    (header checks already passed) and OpenCV downstream can read them.
+    Returns (name, data); non-HEIC bytes pass through untouched."""
+    import io
+
+    from PIL import Image as PilImage
+
+    try:
+        with PilImage.open(io.BytesIO(data)) as img:
+            if img.format not in ("HEIF", "HEIC", "MPO") and not name.lower().endswith((".heic", ".heif")):
+                return name, data
+            rgb = img.convert("RGB")
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=92)
+            base = name.rsplit(".", 1)[0] if "." in name else name
+            return base + ".jpg", buf.getvalue()
+    except Exception:
+        return name, data  # leave it; decode stages will report precisely
+    return name, data
 
 
 def _csv_safe(value: str) -> str:

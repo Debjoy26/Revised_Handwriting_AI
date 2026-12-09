@@ -90,7 +90,7 @@ EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "1") == "1"
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Handwriting AI <noreply@example.com>")
 
 OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://127.0.0.1:8001")
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = int(os.environ.get("NBAI_MAX_IMAGE_BYTES", 15 * 1024 * 1024))
 MAX_IMAGE_SIDE = int(os.environ.get("NBAI_MAX_SIDE", 8192))
 MAX_IMAGE_PIXELS = int(os.environ.get("NBAI_MAX_PIXELS", 30_000_000))
 MAX_PDF_BYTES = 32 * 1024 * 1024

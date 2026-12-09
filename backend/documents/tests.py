@@ -77,12 +77,29 @@ class UploadTest(TestCase):
 
     def test_oversized_rejected(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
-        big = SimpleUploadedFile("big.jpg", b"x" * (6 * 1024 * 1024), content_type="image/jpeg")
+        big = SimpleUploadedFile("big.jpg", b"x" * (16 * 1024 * 1024), content_type="image/jpeg")
         with open(PRINT, "rb") as good:
             r = self.client.post("/api/documents/", {"files": [good, big]})
         self.assertEqual(r.status_code, 201)
         self.assertEqual(len(r.json()["pages"]), 1)
-        self.assertTrue(any("5 MiB" in s["reason"] for s in r.json()["skipped"]))
+        self.assertTrue(any("15 MiB" in s["reason"] for s in r.json()["skipped"]))
+
+    def test_heic_converted_to_jpeg(self):
+        try:
+            import io
+            from PIL import Image as PilImage
+            from pillow_heif import register_heif_opener
+            register_heif_opener()
+            buf = io.BytesIO()
+            PilImage.open(PRINT).resize((90, 50)).save(buf, format="HEIF")
+            heic = buf.getvalue()
+        except Exception as e:
+            self.skipTest(f"HEIC encoder unavailable: {e}")
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        f = SimpleUploadedFile("phone.heic", heic, content_type="image/heic")
+        r = self.client.post("/api/documents/", {"files": f})
+        self.assertEqual(r.status_code, 201, r.content[:300])
+        self.assertTrue(r.json()["pages"][0]["image"].endswith(".jpg"), r.json()["pages"][0]["image"])
 
 
 class WorkerFlowTest(TestCase):

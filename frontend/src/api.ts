@@ -71,7 +71,19 @@ export async function uploadDocument(files: File[]): Promise<{ id: string; skipp
   const fd = new FormData();
   for (const f of files) fd.append('files', f, f.name);
   const res = await fetch(API_BASE + '/api/documents/', { method: 'POST', body: fd, credentials: 'include', headers: { 'X-CSRFToken': t } });
-  if (!res.ok) throw new Error('upload ' + res.status);
+  if (!res.ok) {
+    let why = 'upload ' + res.status;
+    try {
+      const body = await res.json();
+      const parts: string[] = [];
+      if (Array.isArray(body?.skipped)) for (const s of body.skipped) parts.push(`${s.name}: ${s.reason}`);
+      const nf = (body as any)?.non_field_errors;
+      if (Array.isArray(nf)) parts.push(...nf);
+      else if (typeof body?.detail === 'string') parts.push(body.detail);
+      if (parts.length) why = parts.join('; ');
+    } catch { /* keep status fallback */ }
+    throw new Error(why);
+  }
   const data = await res.json();
   return data as { id: string; skipped?: { name: string; reason: string }[] };
 }
