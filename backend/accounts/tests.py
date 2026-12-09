@@ -11,43 +11,55 @@ AUTH_RATES = {"DEFAULT_THROTTLE_CLASSES": ["config.throttling.WriteThrottle"], "
 class AuthTest(TestCase):
     @override_settings(REST_FRAMEWORK=AUTH_RATES)
     def test_signup_login_me(self):
-        r = self.client.post("/api/signup/", {"username": "u1", "email": "u1@example.com", "password": "correct-horse-12"})
+        r = self.client.post("/api/signup/", {"username": "u1", "email": "u1@example.com", "password": "correct-horse-12", "accept_terms": True})
         self.assertEqual(r.status_code, 200, r.content[:200])
         self.assertEqual(User.objects.filter(username="u1").count(), 1)
         self.client.logout()
         r = self.client.post("/api/login/", {"username": "u1", "password": "wrong"})
         self.assertEqual(r.status_code, 401)
-        r = self.client.post("/api/login/", {"username": "u1", "password": "correct-horse-12"})
+        r = self.client.post("/api/login/", {"username": "u1", "password": "correct-horse-12", "accept_terms": True})
         self.assertEqual(r.status_code, 200)
         me = self.client.get("/api/me/").json()
         self.assertEqual((me["username"], me["spelling_lang"], me["spelling_enabled"]), ("u1", "en-US", True))
 
     @override_settings(REST_FRAMEWORK=AUTH_RATES)
     def test_signup_duplicate_and_short_password(self):
-        self.client.post("/api/signup/", {"username": "u2", "email": "u2@example.com", "password": "correct-horse-12"})
-        r = self.client.post("/api/signup/", {"username": "u2", "email": "u2b@example.com", "password": "correct-horse-12"})
+        self.client.post("/api/signup/", {"username": "u2", "email": "u2@example.com", "password": "correct-horse-12", "accept_terms": True})
+        r = self.client.post("/api/signup/", {"username": "u2", "email": "u2b@example.com", "password": "correct-horse-12", "accept_terms": True})
         self.assertEqual(r.status_code, 400)
-        r = self.client.post("/api/signup/", {"username": "u2c", "email": "u2@example.com", "password": "correct-horse-12"})
+        r = self.client.post("/api/signup/", {"username": "u2c", "email": "u2@example.com", "password": "correct-horse-12", "accept_terms": True})
         self.assertEqual(r.status_code, 400)  # email already registered
-        r = self.client.post("/api/signup/", {"username": "u3", "email": "u3@example.com", "password": "short"})
+        r = self.client.post("/api/signup/", {"username": "u3", "email": "u3@example.com", "password": "short", "accept_terms": True})
         self.assertEqual(r.status_code, 400)
-        r = self.client.post("/api/signup/", {"username": "u4", "email": "u4@example.com", "password": "password123"})
+        r = self.client.post("/api/signup/", {"username": "u4", "email": "u4@example.com", "password": "password123", "accept_terms": True})
         self.assertEqual(r.status_code, 400)  # common password
 
     @override_settings(REST_FRAMEWORK=AUTH_RATES)
     def test_password_strength_levels(self):
         # 8 lowercase only -> Weak, rejected
-        r = self.client.post("/api/signup/", {"username": "s1", "email": "s1@example.com", "password": "abcdefgh"})
+        r = self.client.post("/api/signup/", {"username": "s1", "email": "s1@example.com", "password": "abcdefgh", "accept_terms": True})
         self.assertEqual(r.status_code, 400)
         # 9 chars, 3 classes -> Fair, still rejected
-        r = self.client.post("/api/signup/", {"username": "s2", "email": "s2@example.com", "password": "Abcdefgh1"})
+        r = self.client.post("/api/signup/", {"username": "s2", "email": "s2@example.com", "password": "Abcdefgh1", "accept_terms": True})
         self.assertEqual(r.status_code, 400)
         # 13 chars, 3 classes -> Good, accepted
-        r = self.client.post("/api/signup/", {"username": "s3", "email": "s3@example.com", "password": "Good-horse-99"})
+        r = self.client.post("/api/signup/", {"username": "s3", "email": "s3@example.com", "password": "Good-horse-99", "accept_terms": True})
         self.assertEqual(r.status_code, 200, r.content[:200])
 
-    def test_password_reset_flow(self):
-        self.client.post("/api/signup/", {"username": "rr", "email": "rr@example.com", "password": "correct-horse-12"})
+    @override_settings(REST_FRAMEWORK=AUTH_RATES)
+    def test_terms_required(self):
+        r = self.client.post("/api/signup/", {"username": "nt", "email": "nt@example.com", "password": "Good-horse-99"})
+        self.assertEqual(r.status_code, 400)  # accept_terms missing
+        r = self.client.post("/api/signup/", {"username": "nt", "email": "nt@example.com", "password": "Good-horse-99", "accept_terms": False})
+        self.assertEqual(r.status_code, 400)  # explicitly declined
+        r = self.client.post("/api/signup/", {"username": "nt", "email": "nt@example.com", "password": "Good-horse-99", "accept_terms": True})
+        self.assertEqual(r.status_code, 200, r.content[:200])
+        from django.contrib.auth.models import User
+        u = User.objects.get(username="nt")
+        self.assertIsNotNone(u.profile.terms_accepted_at)
+
+
+        self.client.post("/api/signup/", {"username": "rr", "email": "rr@example.com", "password": "correct-horse-12", "accept_terms": True})
         self.client.logout()
         # unknown email: still 200, no email sent (no account enumeration)
         r = self.client.post("/api/password/reset/", {"email": "nobody@example.com"})
@@ -87,7 +99,7 @@ class AuthTest(TestCase):
     def test_remember_me(self):
         import json
 
-        self.client.post("/api/signup/", {"username": "rm", "email": "rm@example.com", "password": "Good-horse-99"})
+        self.client.post("/api/signup/", {"username": "rm", "email": "rm@example.com", "password": "Good-horse-99", "accept_terms": True})
         self.client.logout()
         # NOTE: JSON body — multipart would turn False into the string "False".
         self.client.post("/api/login/", json.dumps({"username": "rm", "password": "Good-horse-99", "remember": False}),
@@ -105,7 +117,7 @@ class AuthTest(TestCase):
         from documents.models import Document
         from spelling.models import PersonalWord
 
-        self.client.post("/api/signup/", {"username": "bye", "email": "bye@example.com", "password": "Good-horse-99"})
+        self.client.post("/api/signup/", {"username": "bye", "email": "bye@example.com", "password": "Good-horse-99", "accept_terms": True})
         user = User.objects.get(username="bye")
         PersonalWord.objects.create(user=user, word="Debjoy")
         with patch("documents.views.enqueue_document", side_effect=_worker._run_locked), patch(
@@ -122,5 +134,5 @@ class AuthTest(TestCase):
         self.assertFalse(User.objects.filter(username="bye").exists())
         self.assertFalse(Document.objects.filter(owner_id=user.pk).exists())
         self.assertFalse(PersonalWord.objects.filter(user_id=user.pk).exists())
-        r = self.client.post("/api/login/", {"username": "bye", "password": "Good-horse-99"})
+        r = self.client.post("/api/login/", {"username": "bye", "password": "Good-horse-99", "accept_terms": True})
         self.assertEqual(r.status_code, 401)

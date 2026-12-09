@@ -45,6 +45,7 @@ function Auth({ onDone }: { onDone: () => void }) {
   const [e, setE] = useState('');
   const [p, setP] = useState('');
   const [remember, setRemember] = useState(true);
+  const [agree, setAgree] = useState(false);
   const [err, setErr] = useState('');
   async function suggest() {
     try {
@@ -57,9 +58,13 @@ function Auth({ onDone }: { onDone: () => void }) {
   async function submit(ev: React.FormEvent) {
     ev.preventDefault();
     setErr('');
+    if (mode === 'signup' && !agree) {
+      setErr('Please accept the Privacy Policy and Terms to create an account.');
+      return;
+    }
     try {
       if (mode === 'login') await api.login(u, p, remember);
-      else await api.signup(u, e, p);
+      else await api.signup(u, e, p, true);
       onDone();
     } catch (e: any) {
       setErr(e.message + (mode === 'signup' ? ' (needs a Good-strength password + an email)' : ''));
@@ -88,6 +93,12 @@ function Auth({ onDone }: { onDone: () => void }) {
           )}
           <PasswordField value={p} onChange={setP} auto={mode === 'login' ? 'current-password' : 'new-password'} placeholder="password" meter={mode === 'signup'} required />
           {mode === 'signup' && <button type="button" className="auth-link" onClick={suggest}>Suggest a strong one for me ✨</button>}
+          {mode === 'signup' && (
+            <label className="auth-check">
+              <input type="checkbox" checked={agree} onChange={(ev) => setAgree(ev.target.checked)} />
+              <span>I agree to the <a href="#/privacy" target="_blank" rel="noopener">Privacy Policy</a> and <a href="#/terms" target="_blank" rel="noopener">Terms</a></span>
+            </label>
+          )}
           {mode === 'login' && (
             <label className="auth-check">
               <input type="checkbox" checked={remember} onChange={(ev) => setRemember(ev.target.checked)} /> Keep me signed in

@@ -15,6 +15,7 @@ class SignupSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     email = serializers.EmailField()
     password = serializers.CharField(min_length=8, write_only=True)
+    accept_terms = serializers.BooleanField(required=True)
 
     def validate_password(self, value):
         from django.contrib.auth.password_validation import validate_password
@@ -24,6 +25,11 @@ class SignupSerializer(serializers.Serializer):
             validate_password(value)
         except DjangoValidationError as e:
             raise serializers.ValidationError(list(e.messages))
+        return value
+
+    def validate_accept_terms(self, value):
+        if value is not True:
+            raise serializers.ValidationError("you must accept the Privacy Policy and Terms to sign up")
         return value
 
     def validate_username(self, value):
@@ -37,12 +43,14 @@ class SignupSerializer(serializers.Serializer):
         return value
 
     def create(self, validated_data):
+        from django.utils import timezone
+
         user = User.objects.create_user(
             username=validated_data["username"],
             email=validated_data["email"],
             password=validated_data["password"],
         )
-        Profile.objects.create(user=user, tenant_id=str(uuid.uuid4()))
+        Profile.objects.create(user=user, tenant_id=str(uuid.uuid4()), terms_accepted_at=timezone.now())
         return user
 
 

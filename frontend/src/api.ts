@@ -49,8 +49,8 @@ export async function updatePrep(id: string, body: any): Promise<any> {
   }
 }
 
-export const signup = (u: string, e: string, p: string) =>
-  mut('/api/signup/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, email: e, password: p }) });
+export const signup = (u: string, e: string, p: string, accept_terms = true) =>
+  mut('/api/signup/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, email: e, password: p, accept_terms }) });
 export const login = (u: string, p: string, remember = true) =>
   mut('/api/login/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: p, remember }) });
 export const logout = () => mut('/api/logout/', { method: 'POST' });
