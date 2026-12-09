@@ -437,6 +437,11 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
                 onClick={(e) => { e.stopPropagation(); setSelIdx(i); }}
               />
             ))}
+            {cropMode && drag && (() => {
+              const r = dragRect();
+              if (!r) return null;
+              return <rect x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill="rgba(0,200,0,0.15)" stroke="#00a000" strokeWidth={Math.max(nat.w / 500, 2)} strokeDasharray={`${Math.max(nat.w / 250, 4)}`} />;
+            })()}
           </svg>
         )}
       </div>
@@ -453,6 +458,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, spellLang, spellOn }:
         <div>
           <button onClick={() => recognize('selection')}>Recognize selection</button>
           {' '}<button onClick={() => recognize('line')}>Recognize line</button>
+          {nat.w === 0 && <span style={{ color: '#7a4a00' }}> image still loading — wait a second, then drag.</span>}
           {drag && <span> draft: [{dragRect()?.join(',')}] (working-image px)</span>}
         </div>
       )}
