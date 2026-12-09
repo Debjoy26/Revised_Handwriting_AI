@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import './auth.css';
 import * as api from './api';
 import { SpellingPanel, SpellingPrefs } from './Spelling';
 import { MIN_SCORE, StrengthMeter, strengthScore } from './Strength';
@@ -21,12 +22,14 @@ function PasswordField({ value, onChange, auto, placeholder, meter }: {
 }) {
   const [show, setShow] = useState(false);
   return (
-    <span>
-      <input placeholder={placeholder} type={show ? 'text' : 'password'} autoComplete={auto}
-        value={value} onChange={(ev) => onChange(ev.target.value)} />
-      <button type="button" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
+    <div className="auth-field">
+      <div className="auth-row">
+        <input placeholder={placeholder} type={show ? 'text' : 'password'} autoComplete={auto}
+          value={value} onChange={(ev) => onChange(ev.target.value)} />
+        <button type="button" className="auth-mini" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>
+      </div>
       {meter && <StrengthMeter password={value} />}
-    </span>
+    </div>
   );
 }
 
@@ -57,22 +60,43 @@ function Auth({ onDone }: { onDone: () => void }) {
     }
   }
   return (
-    <div>
-      <h1>Handwriting AI</h1>
-      <p>Raw OCR stays read-only. Edit a copy per page.</p>
-      <form onSubmit={submit}>
-        <input placeholder="username" autoComplete="username" value={u} onChange={(ev) => setU(ev.target.value)} />
-        {mode === 'signup' && <input placeholder="email" type="email" autoComplete="email" value={e} onChange={(ev) => setE(ev.target.value)} />}
-        <PasswordField value={p} onChange={setP} auto={mode === 'login' ? 'current-password' : 'new-password'} placeholder="password" meter={mode === 'signup'} />
-        {mode === 'signup' && <span> <button type="button" onClick={suggest}>Suggest one for me</button></span>}
-        {mode === 'login' && <label><input type="checkbox" checked={remember} onChange={(ev) => setRemember(ev.target.checked)} /> Keep me signed in</label>}
-        <button type="submit" disabled={mode === 'signup' && strengthScore(p) < MIN_SCORE}>{mode === 'login' ? 'Log in' : 'Sign up'}</button>
-      </form>
-      <button onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>
-        Switch to {mode === 'login' ? 'sign up' : 'log in'}
-      </button>
-      {mode === 'login' && <div><a href="#/forgot">Forgot password?</a></div>}
-      {err && <p style={{ color: 'red' }}>{err}</p>}
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="auth-brand">
+          <div className="panda">🐼</div>
+          <h1>Handwriting AI</h1>
+          <p>Offline-grade OCR, now on the web. Raw stays read-only — you keep the edit.</p>
+        </div>
+        <div className="auth-tabs">
+          <button className={mode === 'login' ? 'active' : ''} onClick={() => { setMode('login'); setErr(''); }}>Log in</button>
+          <button className={mode === 'signup' ? 'active' : ''} onClick={() => { setMode('signup'); setErr(''); }}>Sign up</button>
+        </div>
+        <form onSubmit={submit}>
+          <div className="auth-field">
+            <input placeholder="username" autoComplete="username" value={u} onChange={(ev) => setU(ev.target.value)} />
+          </div>
+          {mode === 'signup' && (
+            <div className="auth-field">
+              <input placeholder="email" type="email" autoComplete="email" value={e} onChange={(ev) => setE(ev.target.value)} />
+            </div>
+          )}
+          <PasswordField value={p} onChange={setP} auto={mode === 'login' ? 'current-password' : 'new-password'} placeholder="password" meter={mode === 'signup'} />
+          {mode === 'signup' && <button type="button" className="auth-link" onClick={suggest}>Suggest a strong one for me ✨</button>}
+          {mode === 'login' && (
+            <label className="auth-check">
+              <input type="checkbox" checked={remember} onChange={(ev) => setRemember(ev.target.checked)} /> Keep me signed in
+            </label>
+          )}
+          <button className="auth-btn" type="submit" disabled={mode === 'signup' && strengthScore(p) < MIN_SCORE}>
+            {mode === 'login' ? 'Log in →' : 'Create account'}
+          </button>
+        </form>
+        <div className="auth-meta">
+          <span />
+          {mode === 'login' && <button className="auth-link" onClick={() => { window.location.hash = '#/forgot'; }}>Forgot password?</button>}
+        </div>
+        {err && <p className="auth-error">{err}</p>}
+      </div>
     </div>
   );
 }
@@ -90,16 +114,28 @@ function Forgot({ onBack }: { onBack: () => void }) {
       setErr(e.message);
     }
   }
-  if (done) return <div><p>If that email is registered, a reset link is on its way. Check your inbox (and spam).</p><button onClick={onBack}>Back to log in</button></div>;
+  if (done) return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="auth-brand"><div className="panda">📬</div><h1>Check your inbox</h1></div>
+        <p className="auth-ok">If that email is registered, a reset link is on its way. Check your inbox (and spam).</p>
+        <button className="auth-btn secondary" onClick={onBack}>Back to log in</button>
+      </div>
+    </div>
+  );
   return (
-    <div>
-      <h1>Reset password</h1>
-      <form onSubmit={submit}>
-        <input placeholder="account email" type="email" value={email} onChange={(ev) => setEmail(ev.target.value)} />
-        <button type="submit">Send reset link</button>
-      </form>
-      <button onClick={onBack}>Back to log in</button>
-      {err && <p style={{ color: 'red' }}>{err}</p>}
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="auth-brand"><div className="panda">🔑</div><h1>Reset password</h1><p>We’ll email you a one-time sign-in link.</p></div>
+        <form onSubmit={submit}>
+          <div className="auth-field">
+            <input placeholder="account email" type="email" autoComplete="email" value={email} onChange={(ev) => setEmail(ev.target.value)} />
+          </div>
+          <button className="auth-btn" type="submit">Send reset link</button>
+        </form>
+        <div className="auth-meta"><span /><button className="auth-link" onClick={onBack}>Back to log in</button></div>
+        {err && <p className="auth-error">{err}</p>}
+      </div>
     </div>
   );
 }
@@ -118,13 +154,15 @@ function Reset({ uid, token, onDone }: { uid: string; token: string; onDone: () 
     }
   }
   return (
-    <div>
-      <h1>Choose a new password</h1>
-      <form onSubmit={submit}>
-        <PasswordField value={p1} onChange={setP1} auto="new-password" placeholder="new password" meter />
-        <button type="submit" disabled={strengthScore(p1) < MIN_SCORE}>Set password</button>
-      </form>
-      {err && <p style={{ color: 'red' }}>{err}</p>}
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="auth-brand"><div className="panda">🔑</div><h1>Choose a new password</h1><p>This link works once — pick something strong.</p></div>
+        <form onSubmit={submit}>
+          <PasswordField value={p1} onChange={setP1} auto="new-password" placeholder="new password" meter />
+          <button className="auth-btn" type="submit" disabled={strengthScore(p1) < MIN_SCORE}>Set password</button>
+        </form>
+        {err && <p className="auth-error">{err}</p>}
+      </div>
     </div>
   );
 }
