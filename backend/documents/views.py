@@ -175,6 +175,11 @@ class PageUpdate(generics.UpdateAPIView):
     def get_queryset(self):
         return Page.objects.filter(document__owner=self.request.user)
 
+    def perform_update(self, serializer):
+        serializer.save()
+        if "edited_text" in (self.request.data or {}):
+            Page.objects.filter(pk=serializer.instance.pk).update(edited_dirty=True)
+
 
 class PagePrepUpdate(generics.UpdateAPIView):
     """Change working-image prep (turns/straighten/crop) or reset it.
@@ -216,7 +221,9 @@ class PagePrepUpdate(generics.UpdateAPIView):
             )
             if turns_changed:
                 new_prep["crop"] = None  # crop rect belonged to the previous frame
-        if page.edited_text and not data.get("confirm"):
+        # Confirm only for real user edits: a pristine raw copy is not an edit
+        # (mirrors the desktop dirty tracker — programmatic fills don't count).
+        if page.edited_dirty and not data.get("confirm"):
             return Response(
                 {"detail": "page has edits; confirm to discard results", "code": "confirm_overwrite"},
                 status=409,
@@ -324,7 +331,8 @@ class PageRestore(generics.UpdateAPIView):
     def update(self, request, *args, **kwargs):
         page = self.get_object()
         page.edited_text = page.raw_text
-        page.save(update_fields=["edited_text"])
+        page.edited_dirty = False  # restored to pristine
+        page.save(update_fields=["edited_text", "edited_dirty"])
         return Response(self.get_serializer(page).data)
 
 
@@ -340,7 +348,7 @@ class PageReextract(generics.UpdateAPIView):
 
     def update(self, request, *args, **kwargs):
         page = self.get_object()
-        if page.edited_text and not request.data.get("confirm"):
+        if page.edited_dirty and not request.data.get("confirm"):
             return Response(
                 {"detail": "re-extract replaces results; transcript edits are kept but raw will change",
                  "code": "confirm_overwrite"},

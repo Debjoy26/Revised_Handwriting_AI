@@ -97,9 +97,14 @@ def _run_locked(doc_id: str) -> None:
             continue  # lost it; another pass will converge
         outcome, raw, regions = _ocr_page(p)
         # Store only if no newer prep arrived mid-flight.
-        updated = Page.objects.filter(pk=p.pk, prep_rev=p.prep_rev).update(
-            raw_text=raw, status=outcome, regions=regions, ocr_rev=p.prep_rev
-        )
+        # Desktop parity: a fresh recognition fills the editable transcript
+        # with a copy of the raw text (never touches existing edits —
+        # re-extracts keep them, which is also what the 409 confirm protects).
+        update = {"raw_text": raw, "status": outcome, "regions": regions, "ocr_rev": p.prep_rev}
+        current_edited = Page.objects.filter(pk=p.pk).values_list("edited_text", flat=True).get()
+        if not current_edited:
+            update["edited_text"] = raw
+        updated = Page.objects.filter(pk=p.pk, prep_rev=p.prep_rev).update(**update)
         if not updated:
             log.info("discarded stale result for page %s", p.pk)
     # Reconcile the document.

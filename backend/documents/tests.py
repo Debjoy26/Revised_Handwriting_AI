@@ -121,6 +121,8 @@ class WorkerFlowTest(TestCase):
         self.assertEqual(pg["raw_text"], "Hello world 123")
         self.assertEqual(len(pg["regions"]), 1)
         self.assertEqual(pg["regions"][0]["detScore"], 0.9)
+        # Fresh recognition fills the editable transcript with a raw copy (desktop parity).
+        self.assertEqual(pg["edited_text"], "Hello world 123")
 
     @patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
     def test_prep_flow(self, _):

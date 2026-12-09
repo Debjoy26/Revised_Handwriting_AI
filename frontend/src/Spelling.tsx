@@ -72,7 +72,8 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
   }
 
   if (!enabled) return null;
-  if (!issues.length) return <p style={{ color: '#555' }}>Spelling: no issues. <button onClick={() => setTick((t) => t + 1)}>Recheck</button></p>;
+  if (!text) return <p style={{ color: '#595959' }}>Nothing to check yet — extract a page or type in the editor above.</p>;
+  if (!issues.length) return <p style={{ color: '#595959' }}>Spelling: no issues. <button onClick={() => setTick((t) => t + 1)}>Recheck</button></p>;
   const cur = sel !== null ? visible[sel] : null;
   return (
     <div style={{ borderTop: '1px solid #ddd', marginTop: 8, paddingTop: 8 }}>

@@ -37,6 +37,8 @@ class Page(models.Model):
     ocr_rev = models.IntegerField(default=-1)
     # Ground truth for evaluation (typed by the user, never auto-filled).
     expected_text = models.TextField(blank=True, default="")
+    # True only when the user actually typed (programmatic raw copies don't count).
+    edited_dirty = models.BooleanField(default=False)
     # Slot-claim timestamp (auto_now): a "processing" claim older than the
     # lease is treated as crashed and may be stolen by another run.
     updated_at = models.DateTimeField(auto_now=True)
