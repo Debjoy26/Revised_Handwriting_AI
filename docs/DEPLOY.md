@@ -14,7 +14,9 @@ Copy to VPS: `backend/ ocr-service/ models/ infra/compose.vps.yaml infra/Caddyfi
 
 ## 2. Configure
 
-On the VPS, create `.env` next to the compose file:
+On the VPS, create a private `.env` next to the Compose file. Use
+[`backend/.env.example`](../backend/.env.example) as a template for a new file.
+For an existing deployment, add the mail settings to its current `.env`.
 
 ```sh
 DJANGO_SECRET_KEY=<long random>
@@ -22,10 +24,19 @@ DJANGO_DEBUG=0
 API_DOMAIN=api.example.com
 FRONTEND_URL=https://app.example.com
 OCR_SERVICE_URL=http://ocr-service:8001
-# Mail (password reset). Dev default prints to the container log.
-# Prod: set DJANGO_EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
-# plus EMAIL_HOST/PORT/USER/PASSWORD/TLS and DEFAULT_FROM_EMAIL.
 ```
+
+For signup verification and password reset emails, replace the example
+`EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` and `DEFAULT_FROM_EMAIL` with your
+sending mailbox details. The template uses Hostinger Email on port 587 with
+STARTTLS. Set `FRONTEND_URL` to the public app URL used in both links. If you
+leave `DJANGO_EMAIL_BACKEND` unset, Django prints email to the container log.
+
+For an existing deployment, confirm the database and uploads are on persistent
+mounts before recreating the backend. The checked-in Compose file mounts
+`/data`, while Django defaults to `/app/db.sqlite3` and `/app/media`. If your
+data is still inside the container, back it up and move it to persistent
+storage before applying the configuration.
 
 ## 3. Bring up
 
@@ -48,6 +59,10 @@ rate-limit rule on `/api/documents/` per IP. Never use Flexible TLS.
 curl -s https://api.example.com/api/csrf/ -c jar
 # sign up, upload print fixture, poll until ready, expect exact text
 ```
+
+To verify email delivery, sign up with an inbox you control, open the
+verification link, and log in. Then request a password reset, open the link,
+and check that you can sign in with the new password.
 
 ## 5. Backup / restore
 
