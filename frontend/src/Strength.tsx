@@ -18,17 +18,15 @@ export function strengthScore(pw: string): number {
 export const STRENGTH_LABELS = ['Too weak', 'Weak', 'Fair', 'Good', 'Strong'];
 export const MIN_SCORE = 3;
 
-export function StrengthMeter({ password }: { password: string }) {
+export function StrengthMeter({ id, password }: { id: string; password: string }) {
   const score = strengthScore(password);
-  const pct = [6, 22, 45, 72, 100][score];
-  const color = ['#c00', '#e60', '#ca0', '#4a0', '#080'][score];
-  if (!password) return null;
   return (
-    <div style={{ margin: '4px 0' }} aria-label={'strength: ' + STRENGTH_LABELS[score]}>
-      <div style={{ background: '#eee', height: 8, width: 180 }}>
-        <div style={{ background: color, height: 8, width: pct + '%' }} />
+    <div id={id} className="auth-strength" data-score={score}>
+      <div className="auth-strength-bar" aria-hidden="true">
+        {[1, 2, 3, 4].map((step) => <span key={step} className={step <= score ? 'filled' : undefined} />)}
       </div>
-      <small style={{ color }}>{STRENGTH_LABELS[score]}{score < MIN_SCORE ? ' — needs Good or better' : ''}</small>
+      <span>{password ? `Password strength: ${STRENGTH_LABELS[score]}` : 'Use a mix of characters or a long passphrase.'}</span>
+      {password && score < MIN_SCORE && <span>Good or Strong required.</span>}
     </div>
   );
 }

@@ -72,44 +72,51 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
   }
 
   if (!enabled) return null;
-  if (!text) return <p style={{ color: '#595959' }}>Nothing to check yet — extract a page or type in the editor above.</p>;
-  if (!issues.length) return <p style={{ color: '#595959' }}>Spelling: no issues. <button onClick={() => setTick((t) => t + 1)}>Recheck</button></p>;
+  if (!text) return null;
+  if (!issues.length) return (
+    <div className="review-spelling">
+      <span>No spelling issues found</span>
+      <button type="button" className="workspace-button workspace-quiet" onClick={() => setTick((t) => t + 1)}>Recheck</button>
+    </div>
+  );
   const cur = sel !== null ? visible[sel] : null;
   return (
-    <div style={{ borderTop: '1px solid #ddd', marginTop: 8, paddingTop: 8 }}>
-      <p><b>Spelling ({visible.length}):</b> <button onClick={() => setTick((t) => t + 1)}>Recheck</button></p>
-      <ul>
+    <section className="review-spelling-panel">
+      <div className="review-spelling">
+        <h4>Spelling suggestions ({visible.length})</h4>
+        <button type="button" className="workspace-button workspace-quiet" onClick={() => setTick((t) => t + 1)}>Recheck</button>
+      </div>
+      <ul className="review-region-list">
         {visible.map((it: any, i: number) => (
           <li key={i}>
-            <button onClick={() => pick(i)} style={{ fontWeight: i === sel ? 'bold' : undefined }}>
-              {it.token}
-            </button>{' '}
-            <span style={{ color: '#595959' }}>{it.kind === 'UNKNOWN_CAPITALIZED' ? 'name?' : 'unknown'}</span>
+            <button type="button" aria-pressed={i === sel} onClick={() => pick(i)}>
+              {it.token}{it.kind === 'UNKNOWN_CAPITALIZED' ? ' (name?)' : ''}
+            </button>
           </li>
         ))}
       </ul>
       {cur && (
-        <div style={{ background: '#fafafa', padding: 8 }}>
-          <p>Suggestions for <b>{cur.token}</b>:{sugg === null ? ' …' : ''}</p>
-          {(sugg || []).map((s) => (
-            <span key={s}><button onClick={() => doReplace(s)}>{s}</button>{' '}</span>
-          ))}
-          {sugg !== null && sugg.length === 0 && (
-            <p style={{ color: '#595959' }}>No close matches — check word spacing (e.g. missing spaces), or add it to your dictionary if it is correct.</p>
-          )}
-          <div>
-            <input placeholder="custom replacement" value={custom} onChange={(e) => setCustom(e.target.value)} />
-            {' '}<button onClick={() => { if (custom) { doReplace(custom); setCustom(''); } }}>Replace with custom</button>
+        <div className="review-inset">
+          <p>Suggestions for <b>{cur.token}</b>{sugg === null ? '…' : ''}</p>
+          <div className="workspace-actions">
+            {(sugg || []).map((s) => <button type="button" key={s} onClick={() => doReplace(s)}>{s}</button>)}
           </div>
-              <div style={{ marginTop: 4 }}>
-                <button onClick={() => { setIgnoredOnce(new Set(ignoredOnce).add(cur.token + '@' + sel)); setSel(null); }}>Ignore once</button>
-                {' '}<button onClick={() => { setIgnoredAll(new Set(ignoredAll).add(cur.token)); setSel(null); }}>Ignore all</button>
-                {' '}<button onClick={() => { setIgnoredOnce(new Set()); setIgnoredAll(new Set()); }}>Reset ignored</button>
-                {' '}<button onClick={() => addWord(cur.token)}>Add to dictionary</button>
-              </div>
+          {sugg !== null && sugg.length === 0 && (
+            <p>No close matches. Check word spacing, or add the word to your dictionary if it is correct.</p>
+          )}
+          <div className="workspace-actions review-custom-word">
+            <input type="text" aria-label="Custom replacement" placeholder="Custom replacement" value={custom} onChange={(e) => setCustom(e.target.value)} />
+            <button type="button" disabled={!custom} onClick={() => { doReplace(custom); setCustom(''); }}>Replace</button>
+          </div>
+          <div className="workspace-actions">
+            <button type="button" onClick={() => { setIgnoredOnce(new Set(ignoredOnce).add(cur.token + '@' + sel)); setSel(null); }}>Ignore once</button>
+            <button type="button" onClick={() => { setIgnoredAll(new Set(ignoredAll).add(cur.token)); setSel(null); }}>Ignore all</button>
+            <button type="button" onClick={() => { setIgnoredOnce(new Set()); setIgnoredAll(new Set()); }}>Reset ignored</button>
+            <button type="button" onClick={() => addWord(cur.token)}>Add to dictionary</button>
+          </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -125,20 +132,30 @@ export function SpellingPrefs({ lang, enabled, onChange }: { lang: string; enabl
   }
   useEffect(() => { refresh(); }, []);
   return (
-    <div style={{ border: '1px dashed #bbb', padding: 8, marginTop: 8 }}>
-      <label><input type="checkbox" checked={enabled} onChange={async (e) => { await api.patchMe({ spelling_enabled: e.target.checked }); onChange(); }} /> Spelling assistance</label>
-      {' '}Language <select value={lang} onChange={async (e) => { await api.patchMe({ spelling_lang: e.target.value }); onChange(); }}>
-        <option value="en-US">en-US</option>
-        <option value="en-GB">en-GB</option>
-        <option value="en-CA">en-CA</option>
-      </select>
-      <p>Personal dictionary ({words.length}):</p>
-      <ul>
-        {words.map((w) => (
-          <li key={w}>{w} <button onClick={async () => { await api.spellingRemoveWord(w); refresh(); onChange(); }}>Remove</button></li>
-        ))}
-      </ul>
-      {words.length === 0 && <p>—</p>}
-    </div>
+    <details className="review-extra">
+      <summary>Spelling settings</summary>
+      <div className="workspace-actions review-spelling-options">
+        <label className="workspace-checkbox">
+          <input type="checkbox" checked={enabled} onChange={async (e) => { await api.patchMe({ spelling_enabled: e.target.checked }); onChange(); }} />
+          Spelling assistance
+        </label>
+        <label>Language{' '}
+          <select value={lang} onChange={async (e) => { await api.patchMe({ spelling_lang: e.target.value }); onChange(); }}>
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="en-CA">English (Canada)</option>
+          </select>
+        </label>
+      </div>
+      <h4>Personal dictionary ({words.length})</h4>
+      {words.length > 0 ? (
+        <ul className="review-region-list">
+          {words.map((w) => (
+            <li key={w}>{w} <button type="button" aria-label={`Remove ${w} from your dictionary`}
+              onClick={async () => { await api.spellingRemoveWord(w); refresh(); onChange(); }}>Remove</button></li>
+          ))}
+        </ul>
+      ) : <p>No words added yet.</p>}
+    </details>
   );
 }

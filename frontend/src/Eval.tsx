@@ -20,10 +20,10 @@ export function EvalPanel({ docId, pages, onChanged }: { docId: string; pages: a
   }
   useEffect(() => { refresh(); }, [docId]);
 
-  async function saveExpected(id: string) {
+  async function saveExpected(id: string, text: string) {
     setErr('');
     try {
-      await api.setExpected(id, drafts[id] ?? '');
+      await api.setExpected(id, text);
       onChanged();
       refresh();
     } catch (e: any) {
@@ -31,44 +31,37 @@ export function EvalPanel({ docId, pages, onChanged }: { docId: string; pages: a
     }
   }
 
-  if (!result) return <div>{err ? <span style={{ color: 'red' }}>{err}</span> : 'Scoring…'}</div>;
+  if (!result) return err ? <p className="workspace-alert is-error" role="alert">{err}</p> : <p role="status">Scoring…</p>;
   const agg = result.aggregate || {};
   return (
-    <div style={{ border: '1px solid #999', padding: 12, margin: '12px 0' }}>
-      <h3>Accuracy vs ground truth</h3>
+    <div className="review-accuracy">
+      <h3>Accuracy against reference text</h3>
       <p>
-        Aggregate CER <b>{agg.cer}</b> ({agg.cer_edits}/{agg.cer_chars} chars) ·
+        CER <b>{agg.cer}</b> ({agg.cer_edits}/{agg.cer_chars} characters) ·
         WER <b>{agg.wer}</b> ({agg.wer_edits}/{agg.wer_words} words) ·
-        {agg.pages_scored} page(s) scored
-        {result.worst_page != null && <> · worst: page {result.worst_page}</>}
+        {agg.pages_scored} {agg.pages_scored === 1 ? 'page' : 'pages'} scored
       </p>
-      <table style={{ borderCollapse: 'collapse', width: '100%' }}>
-        <thead><tr><th>Page</th><th>CER</th><th>WER</th><th>Ground truth (type what it should say)</th><th /></tr></thead>
-        <tbody>
-          {(result.pages || []).map((r: any) => (
-            <tr key={r.page_no} style={{ borderTop: '1px solid #ccc', background: r.page_no === result.worst_page ? '#fdecec' : undefined }}>
-              <td>{r.page_no}</td>
-              <td>{r.scored ? `${r.cer} (${r.cer_edits}/${r.cer_chars})` : '—'}</td>
-              <td>{r.scored ? `${r.wer} (${r.wer_edits}/${r.wer_words})` : '—'}</td>
-              <td>
-                <textarea
-                  rows={2}
-                  style={{ width: '100%' }}
-                  defaultValue={(pages.find((p: any) => p.page_no === r.page_no) || {}).expected_text || ''}
-                  onChange={(e) => setDrafts((d) => ({ ...d, [pages.find((p: any) => p.page_no === r.page_no)?.id]: e.target.value }))}
-                  placeholder="Type the correct transcript…"
-                />
-              </td>
-              <td><button onClick={() => {
-                const pg = pages.find((p: any) => p.page_no === r.page_no);
-                if (pg) saveExpected(pg.id);
-              }}>Save ref</button></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p><button onClick={refresh}>Re-score</button> <span style={{ color: '#555' }}>Unscored pages need a ground truth above. Scoring compares raw OCR, never your edits.</span></p>
-      {err && <p style={{ color: 'red' }}>{err}</p>}
+      <p>Enter a reference transcript to score the raw OCR output.</p>
+      <ul className="review-ref-list">
+        {(result.pages || []).map((r: any) => {
+          const page = pages.find((p: any) => p.page_no === r.page_no);
+          if (!page) return null;
+          const reference = drafts[page.id] ?? page.expected_text ?? '';
+          return (
+            <li className="review-inset" key={page.id}>
+              <h4><label htmlFor={`reference-${page.id}`}>Page {r.page_no} reference</label></h4>
+              <p>{r.scored
+                ? `CER ${r.cer} (${r.cer_edits}/${r.cer_chars}) · WER ${r.wer} (${r.wer_edits}/${r.wer_words})`
+                : 'Unscored'}{r.page_no === result.worst_page && ' · Highest error rate'}</p>
+              <textarea id={`reference-${page.id}`} className="workspace-field" rows={2} value={reference}
+                onChange={(e) => setDrafts((d) => ({ ...d, [page.id]: e.target.value }))} />
+              <button type="button" onClick={() => saveExpected(page.id, reference)}>Save reference</button>
+            </li>
+          );
+        })}
+      </ul>
+      <button type="button" onClick={refresh}>Re-score</button>
+      {err && <p className="workspace-alert is-error" role="alert">{err}</p>}
     </div>
   );
 }

@@ -3,7 +3,7 @@ const API_BASE = (import.meta as any).env?.VITE_API_BASE || '';
 export class ApiError extends Error {
   status: number;
   retryAfter?: number;
-  constructor(message: string, status: number, retryAfter?: number) {
+  constructor(message: string, status: number, retryAfter?: number, readonly response?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
@@ -37,7 +37,7 @@ async function throwHttp(res: Response, fallback: string): Promise<never> {
   let body: any = null;
   try { body = await res.json(); } catch { /* non-JSON body */ }
   const retryAfter = res.status === 429 ? retryAfterSeconds(res, body) : undefined;
-  throw new ApiError(friendlyMessage(res.status, body, fallback, retryAfter), res.status, retryAfter);
+  throw new ApiError(friendlyMessage(res.status, body, fallback, retryAfter), res.status, retryAfter, body);
 }
 
 function getCookie(name: string): string {
