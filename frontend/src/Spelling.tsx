@@ -120,6 +120,120 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
   );
 }
 
+type RegionIssue = {
+  start: number;
+  end: number;
+  token: string;
+  kind: string;
+  suggestions: string[];
+};
+
+/** Read-only OCR region checking; corrections are previewed, never written to raw OCR. */
+export function RegionSpelling({ text, lang, enabled, onCopy, onInsert }: {
+  text: string;
+  lang: string;
+  enabled: boolean;
+  onCopy: (text: string) => void;
+  onInsert: (text: string) => void;
+}) {
+  const [issues, setIssues] = useState<RegionIssue[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [replacements, setReplacements] = useState<Record<number, string>>({});
+  const [custom, setCustom] = useState<Record<number, string>>({});
+  const requestId = React.useRef(0);
+
+  useEffect(() => {
+    const id = ++requestId.current;
+    setIssues([]);
+    setReplacements({});
+    setCustom({});
+    setError('');
+    if (!enabled || !text) { setLoading(false); return; }
+    setLoading(true);
+    api.spellingRegionCheck(text, lang, 8).then((r) => {
+      if (id === requestId.current) setIssues(r.issues || []);
+    }).catch(() => {
+      if (id === requestId.current) setError('Region spelling is unavailable. The OCR result is unchanged.');
+    }).finally(() => {
+      if (id === requestId.current) setLoading(false);
+    });
+  }, [text, lang, enabled]);
+
+  const corrected = React.useMemo(() => {
+    let cursor = 0;
+    let out = '';
+    for (let i = 0; i < issues.length; i++) {
+      const issue = issues[i];
+      const replacement = replacements[i];
+      if (replacement === undefined || text.slice(issue.start, issue.end) !== issue.token) continue;
+      out += text.slice(cursor, issue.start) + replacement;
+      cursor = issue.end;
+    }
+    return out + text.slice(cursor);
+  }, [text, issues, replacements]);
+  const hasCorrections = Object.keys(replacements).length > 0;
+
+  if (!enabled || !text) return null;
+  return (
+    <section className="review-inset" aria-label="Region spelling suggestions">
+      <h4>Region spelling</h4>
+      {loading && <p role="status">Checking every flagged word…</p>}
+      {error && <p className="workspace-alert is-error" role="alert">{error}</p>}
+      {!loading && !error && issues.length === 0 && <p>No spelling issues found in this region.</p>}
+      {!loading && !error && issues.length > 0 && (
+        <ul className="review-region-spelling">
+          {issues.map((issue, i) => (
+            <li key={`${issue.start}-${issue.end}-${issue.token}`}>
+              <p>Possible misspelling: <b>{issue.token}</b></p>
+              <div className="workspace-actions">
+                {issue.suggestions.map((suggestion) => (
+                  <button type="button" className="workspace-button workspace-quiet" key={suggestion}
+                    aria-pressed={replacements[i] === suggestion}
+                    onClick={() => setReplacements((current) => ({ ...current, [i]: suggestion }))}>
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+              {issue.suggestions.length === 0 && <p>No close matches. A custom replacement is still available.</p>}
+              <div className="workspace-actions review-custom-word">
+                <input type="text" aria-label={`Custom replacement for ${issue.token}`}
+                  placeholder="Custom replacement" value={custom[i] || ''}
+                  onChange={(e) => setCustom((current) => ({ ...current, [i]: e.target.value }))} />
+                <button type="button" disabled={!(custom[i] || '').trim()}
+                  onClick={() => setReplacements((current) => ({ ...current, [i]: custom[i].trim() }))}>
+                  Use custom replacement
+                </button>
+                {replacements[i] !== undefined && (
+                  <button type="button" className="workspace-button workspace-quiet"
+                    onClick={() => setReplacements((current) => {
+                      const next = { ...current };
+                      delete next[i];
+                      return next;
+                    })}>
+                    Reset
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hasCorrections && (
+        <div className="review-inset">
+          <h5>Corrected region preview</h5>
+          <pre className="review-text">{corrected}</pre>
+          <div className="workspace-actions">
+            <button type="button" className="workspace-button" onClick={() => onCopy(corrected)}>Copy corrected region</button>
+            <button type="button" className="workspace-button" onClick={() => onInsert(corrected)}>Insert corrected region at caret</button>
+            <button type="button" className="workspace-button workspace-quiet" onClick={() => setReplacements({})}>Reset corrections</button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function SpellingPrefs({ lang, enabled, onChange }: { lang: string; enabled: boolean; onChange: () => void }) {
   const [words, setWords] = useState<string[]>([]);
   async function refresh() {

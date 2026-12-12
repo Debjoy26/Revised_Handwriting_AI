@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import './auth.css';
 import * as api from './api';
 import { NotFound, Privacy, Terms } from './Legal';
-import { SpellingPanel, SpellingPrefs } from './Spelling';
+import { RegionSpelling, SpellingPanel, SpellingPrefs } from './Spelling';
 import { EvalPanel } from './Eval';
 import { Auth, Forgot, Reset, Verify } from './Auth';
 import { Documents } from './Documents';
@@ -356,6 +356,8 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                 <button type="button" className="workspace-button" onClick={() => copyText(sel.text)}>Copy region</button>
                 <button type="button" className="workspace-button" onClick={() => insertAtCaret(sel.text)}>Insert at caret</button>
               </div>
+              <RegionSpelling key={`${page.id}:${selIdx}`} text={String(sel.text || '')} lang={spellLang} enabled={spellOn}
+                onCopy={copyText} onInsert={insertAtCaret} />
             </div>
           )}
           {selResult && (

@@ -39,7 +39,7 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 * Truth rules: Raw immutable, Edited separate, recognized-empty vs unrecognized distinct, no auto-correct, accepted-only export.
 * Contracts: `recognized/no_text/busy/413` semantics; image 5 MiB / 8192 px side / 30 MP pre-decode header check.
 * Concurrency: one global OCR slot (DB claim + 10-min lease); extra runs wait, stale claims stolen.
-* Upload quotas: auth 10/min, uploads 60/hour (env-overridable `NBAI_AUTH_QUOTA`/`NBAI_UPLOAD_QUOTA`). OCR quota: 30/min per user shared across uploads + targeted re-reads (`NBAI_OCR_QUOTA`), 429 with `Retry-After` (frontend surfaces "Quota exceeded — retry in Ns"); GETs/polling/export never throttled. Occupied engine is a different state (processing on poll), not a quota error.
+* Upload quotas: auth 10/min, uploads 60/hour (env-overridable `NBAI_AUTH_QUOTA`/`NBAI_UPLOAD_QUOTA`). OCR quota: 30/min per user shared across uploads + targeted re-reads (`NBAI_OCR_QUOTA`), 429 with `Retry-After` (frontend surfaces "Quota exceeded — retry in Ns"); GETs/polling/export never throttled. Occupied engine is a different state (processing on poll), not a quota error. Selected-region spelling has a separate authenticated 60/min limit (`NBAI_SPELLING_QUOTA`).
 * Tests: `backend/manage.py test` (auth/spelling/upload/prep/export/throttle/recognize/identity), `ocr-service: python -m unittest discover -s tests` (pure-function).
 * Load budget (measured 2026-12): frontend `dist/assets` JS ~175 kB single chunk (no split needed yet); re-check if it passes 250 kB.
 * Link audit (2026-12): every `api.ts` path resolves to a backend route; every hash route (`#/`, `#/forgot`, `#/reset`, `#/privacy`, `#/terms`, unknown → not-found) handled in `App.parseHash`; cloud hosts need the SPA fallback (all paths → `index.html`), noted in `docs/DEPLOY.md`.
@@ -59,7 +59,7 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 | `.nbai` `ProjectData/PageData` | `Document/Page` tables. Same states. |
 | `ocr-api/openapi.yaml` | Internal `backend <-> ocr-service` codes. Frontend uses `/api/documents/` with same semantics. |
 | `eval/` + CER/WER | Regression gate incl. PDF-rendered delta. |
-| SCOWL `en-US/GB/CA` | Later `backend/spelling/` Python port, suggestion-only. Not in v1. Panel later in `frontend/src/spelling/`. `ocr-service/` never depends on it. |
+| English spelling | Active in `backend/spelling/`: standard SCOWL-derived Hunspell 2026.02.25 `en-US/GB/CA`, with transcript and selected-OCR-region suggestions. `ocr-service/` never depends on it. |
 
 ## 4. Auth (simple)
 
@@ -91,6 +91,12 @@ clears that page's raw text and re-queues OCR (409 + explicit confirm when the
 page has edits; edits themselves are preserved). Rapid prep changes are safe:
 `Page.prep_rev` bumps per change, `Page.ocr_rev` records what was processed,
 and stale results are discarded instead of last-writer-wins (web JobTicket).
+
+## 6c. Spelling assistance
+
+The backend bundles checksum-verified standard Hunspell dictionaries (`en_US`, `en_GB-ise`, `en_CA`) from the SCOWL-derived English Speller Dictionaries 2026.02.25 release. Files, release hashes and license notices live in `backend/spelling/dictionaries/`; Spylls 0.1.7 provides the pure-Python reader, so the Ubuntu/Docker backend needs no Windows or native spell-checking component. The existing personal dictionary and manual language preference apply to both transcript and region checks.
+
+`POST /api/spelling/region/` checks one selected OCR region and returns suggestions for every flagged word (an empty list is valid for arbitrary OCR text). Region requests use the authenticated `spelling` throttle scope, default `NBAI_SPELLING_QUOTA=60/min`. Selecting a detected region displays all flagged words and their suggestions. A suggestion or custom replacement only builds a corrected preview that can be copied or inserted at the transcript caret; raw OCR and stored region text remain immutable, and nothing is auto-replaced.
 
 ## 7. Phases
 

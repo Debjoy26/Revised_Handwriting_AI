@@ -43,6 +43,7 @@ REST_FRAMEWORK = {
         "auth": os.environ.get("NBAI_AUTH_QUOTA", "10/min"),
         "uploads": os.environ.get("NBAI_UPLOAD_QUOTA", "60/hour"),
         "ocr": os.environ.get("NBAI_OCR_QUOTA", "30/min"),
+        "spelling": os.environ.get("NBAI_SPELLING_QUOTA", "60/min"),
     },
 }
 # AllowAllUsers: authenticate() must RETURN inactive users so the login view

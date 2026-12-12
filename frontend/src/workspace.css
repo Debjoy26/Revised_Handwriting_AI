@@ -780,6 +780,23 @@ body:has(.workspace) {
   overflow-wrap: anywhere;
 }
 
+.review-region-spelling {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0.5rem 0;
+}
+
+.review-region-spelling > li {
+  padding: 0.65rem;
+  border: 1px solid var(--workspace-line);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.review-region-spelling .workspace-actions {
+  margin-bottom: 0.45rem;
+}
+
 .review-crop {
   display: block;
   max-width: 100%;

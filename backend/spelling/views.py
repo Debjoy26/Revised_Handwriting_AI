@@ -1,6 +1,7 @@
 """Spelling assistance API: suggestion-first, never auto-replaces.
 
 POST /api/spelling/check/ {text, language} -> issues with UTF-16 ranges.
+POST /api/spelling/region/ {text, language, max} -> issues, each with suggestions.
 GET  /api/spelling/suggest/?token=&language=&max= -> ranked suggestions.
 GET/POST/DELETE /api/spelling/words/ -> personal dictionary (per user).
 """
@@ -32,6 +33,35 @@ class CheckView(APIView):
             result = textscan.check(text, language, _personal(request.user))
         except ValueError as e:
             return Response({"detail": str(e)}, status=400)
+        result["identity"] = words.identity(language)
+        return Response(result)
+
+
+class RegionCheckView(APIView):
+    """Check one OCR region and include suggestions for every flagged word."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_scope = "spelling"
+
+    def post(self, request):
+        text = request.data.get("text", "")
+        language = request.data.get("language", "en-US")
+        if language not in words.VARIANTS:
+            return Response({"detail": "unsupported variant"}, status=400)
+        if not isinstance(text, str):
+            return Response({"detail": "text must be a string"}, status=400)
+        try:
+            max_n = max(1, min(int(request.data.get("max", 8)), 20))
+        except (TypeError, ValueError):
+            return Response({"detail": "bad max"}, status=400)
+        try:
+            result = textscan.check(text, language, _personal(request.user))
+            for issue in result["issues"]:
+                issue["suggestions"] = textscan.suggest(issue["token"], language, max_n)
+        except ValueError as e:
+            return Response({"detail": str(e)}, status=400)
+        except RuntimeError:
+            return Response({"detail": "spelling dictionary unavailable"}, status=503)
         result["identity"] = words.identity(language)
         return Response(result)
 

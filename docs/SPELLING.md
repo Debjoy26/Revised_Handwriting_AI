@@ -1,5 +1,7 @@
 # Offline English spelling assistance
 
+Scope: this document describes the frozen JavaFX desktop implementation. The active React/Django web app uses the Hunspell-based implementation and selected-OCR-region suggestions documented in `docs/WEB_PLAN.md` section 6c.
+
 Status: implemented as a **suggestion-first, optional text-assistance layer**. It never changes the OCR engine, the OCR result or the raw transcript. Everything
 marked **VERIFIED** was executed and inspected (commands and counts are in `HANDOFF.md`); **PENDING** was not. "Verified on Linux" means exactly that.
 

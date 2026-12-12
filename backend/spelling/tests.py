@@ -1,5 +1,8 @@
 """Spelling backend tests: no external services needed."""
 import io
+import tempfile
+from pathlib import Path
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -11,8 +14,9 @@ from .models import PersonalWord
 class WordsTest(TestCase):
     def test_identity_counts(self):
         ident = words.identity("en-US")
-        self.assertIn("104334 words", ident)
-        self.assertIn("SCOWL 2020.12.07", ident)
+        self.assertIn("47551 stems", ident)
+        self.assertIn("SCOWL-derived English dictionaries 2026.02.25", ident)
+        self.assertIn("Hunspell en_US", ident)
 
     def test_case_rules(self):
         self.assertTrue(words.known("hello", "en-US"))
@@ -98,11 +102,80 @@ class SuggestTest(TestCase):
 
     def test_no_segmentation(self):
         # Merged words split into known words, possessive-aware.
-        self.assertEqual(textscan.suggest("Whatsyour", "en-US")[:2], ["What's your", "Whats your"])
+        self.assertEqual(textscan.suggest("Whatsyour", "en-US")[:1], ["What's your"])
         self.assertEqual(textscan.suggest("helloworld", "en-US")[:1], ["hello world"])
 
     def test_bounded(self):
         self.assertLessEqual(len(textscan.suggest("recieve", "en-US", max_n=3)), 3)
+
+
+class DictionaryIntegrityTest(TestCase):
+    def test_altered_dictionary_is_refused(self):
+        words._cache.clear()
+        words._suggest_cached.cache_clear()
+        words._verified = False
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "en_US.aff").write_text("altered", encoding="utf-8")
+            (root / "SHA256SUMS").write_text(
+                "0000000000000000000000000000000000000000000000000000000000000000  en_US.aff\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(words, "DICT_DIR", root):
+                with self.assertRaisesRegex(RuntimeError, "missing or altered"):
+                    words.get_variant("en-US")
+        words._cache.clear()
+        words._suggest_cached.cache_clear()
+        words._verified = False
+
+
+class RegionApiTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="region", password="correct-horse-12")
+        self.client.force_login(self.user)
+
+    def test_every_flagged_word_has_suggestions(self):
+        r = self.client.post(
+            "/api/spelling/region/",
+            {"text": "teh recieve zxqv", "language": "en-US", "max": 5},
+            content_type="application/json",
+        )
+        self.assertEqual(r.status_code, 200)
+        issues = r.json()["issues"]
+        self.assertEqual([i["token"] for i in issues], ["teh", "recieve", "zxqv"])
+        self.assertTrue(all("suggestions" in i and len(i["suggestions"]) <= 5 for i in issues))
+        self.assertIn("the", issues[0]["suggestions"])
+        self.assertIn("receive", issues[1]["suggestions"])
+        self.assertEqual(issues[2]["suggestions"], [])
+        self.assertIn("Hunspell en_US", r.json()["identity"])
+
+    def test_region_uses_personal_dictionary(self):
+        PersonalWord.objects.create(user=self.user, word="Debjoy")
+        r = self.client.post(
+            "/api/spelling/region/", {"text": "Debjoy teh", "language": "en-US"},
+            content_type="application/json",
+        )
+        self.assertEqual([i["token"] for i in r.json()["issues"]], ["teh"])
+
+    def test_region_validation_and_failure(self):
+        self.assertEqual(self.client.post(
+            "/api/spelling/region/", {"text": "teh", "language": "xx"}, content_type="application/json",
+        ).status_code, 400)
+        self.assertEqual(self.client.post(
+            "/api/spelling/region/", {"text": "teh", "max": "bad"}, content_type="application/json",
+        ).status_code, 400)
+        with mock.patch("spelling.views.textscan.check", side_effect=RuntimeError("missing")):
+            r = self.client.post(
+                "/api/spelling/region/", {"text": "teh", "language": "en-US"}, content_type="application/json",
+            )
+        self.assertEqual(r.status_code, 503)
+
+    def test_region_requires_authentication(self):
+        self.client.logout()
+        r = self.client.post(
+            "/api/spelling/region/", {"text": "teh", "language": "en-US"}, content_type="application/json",
+        )
+        self.assertEqual(r.status_code, 403)
 
 
 class PersonalApiTest(TestCase):

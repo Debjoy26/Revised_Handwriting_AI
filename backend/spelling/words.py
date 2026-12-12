@@ -1,19 +1,25 @@
-"""SCOWL word-list backend: checksum-verified lazy loading, no dependencies.
+"""Checksum-verified Hunspell dictionaries for web spelling assistance.
 
-Source lists live in the Java module (single source of truth, byte-identical):
-  spelling/src/main/resources/notebookai/spelling/dict/
-Variants: en-US, en-GB, en-CA (+ -small tiers used only as a commonness rank).
+The standard SCOWL-derived English dictionaries are bundled beside this module
+so the backend Docker image is self-contained. The common US list is retained
+only for passphrase generation, not for spelling or suggestion ranking.
 """
 import hashlib
 import threading
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
-REPO_DICT = Path(__file__).resolve().parent.parent.parent / "spelling" / "src" / "main" / "resources" / "notebookai" / "spelling" / "dict"
+from spylls.hunspell import Dictionary
+
+DICT_DIR = Path(__file__).resolve().parent / "dictionaries"
 VARIANTS = ("en-US", "en-GB", "en-CA")
+STEMS = {"en-US": "en_US", "en-GB": "en_GB-ise", "en-CA": "en_CA"}
+VERSION = "2026.02.25"
 
 _lock = threading.RLock()
 _cache: dict = {}
+_verified = False
 
 
 def _sha256(p: Path) -> str:
@@ -25,7 +31,10 @@ def _sha256(p: Path) -> str:
 
 
 def _verify() -> None:
-    sums_path = REPO_DICT / "SHA256SUMS"
+    global _verified
+    if _verified:
+        return
+    sums_path = DICT_DIR / "SHA256SUMS"
     want = {}
     for line in sums_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -34,34 +43,41 @@ def _verify() -> None:
         parts = line.split()
         if len(parts) >= 2:
             want[parts[-1]] = parts[0]
+    if not want:
+        raise RuntimeError("spelling dictionary checksum manifest is empty")
     for name, digest in want.items():
-        p = REPO_DICT / name
+        p = DICT_DIR / name
         if not p.is_file() or _sha256(p) != digest.lower():
             raise RuntimeError(f"spelling dictionary {name} missing or altered")
+    _verified = True
 
 
-def _load_variant(variant: str):
-    words: set = set()
-    lower: set = set()
-    lower_map: dict = {}
-    for suffix in ("", ".common"):
-        name = f"{variant}{suffix}.txt"
-        with open(REPO_DICT / name, encoding="utf-8") as f:
-            for line in f:
-                w = line.strip()
-                if not w:
-                    continue
-                words.add(w)
-                low = w.lower()
-                lower.add(low)
-                lower_map.setdefault(low, w)
-    common: set = set()
-    with open(REPO_DICT / f"{variant}.common.txt", encoding="utf-8") as f:
-        for line in f:
-            w = line.strip()
-            if w:
-                common.add(w.lower())
-    return {"words": words, "lower": lower, "lower_map": lower_map, "common": common}
+def _load_common() -> set:
+    with open(DICT_DIR / "en-US.common.txt", encoding="utf-8") as f:
+        return {line.strip().lower() for line in f if line.strip()}
+
+
+def get_variant(variant: str):
+    if variant not in VARIANTS:
+        raise ValueError(f"unsupported variant: {variant}")
+    with _lock:
+        if variant not in _cache:
+            _verify()
+            stem = STEMS[variant]
+            dictionary = Dictionary.from_files(str(DICT_DIR / stem))
+            with open(DICT_DIR / f"{stem}.dic", encoding="utf-8") as f:
+                stems = int(f.readline().strip())
+            _cache[variant] = {
+                "dictionary": dictionary,
+                "stems": stems,
+                "common": _load_common() if variant == "en-US" else set(),
+            }
+        return _cache[variant]
+
+
+def identity(variant: str) -> str:
+    d = get_variant(variant)
+    return f"Hunspell {STEMS[variant]}, SCOWL-derived English dictionaries {VERSION} ({d['stems']} stems)"
 
 
 def _norm_lookup(token: str) -> str:
@@ -69,11 +85,7 @@ def _norm_lookup(token: str) -> str:
 
 
 def is_title(s: str) -> bool:
-    """Title case per first cased letter: upper first, rest lower.
-
-    Unlike str.istitle(), apostrophes don't break it ("What's", "Don't"
-    are Title case here, matching the desktop Hunspell-style rule).
-    """
+    """Title case per first cased letter; apostrophes do not break the word."""
     seen_upper = False
     seen_cased = False
     for ch in s:
@@ -89,33 +101,30 @@ def is_title(s: str) -> bool:
     return seen_upper
 
 
-def get_variant(variant: str):
-    if variant not in VARIANTS:
-        raise ValueError(f"unsupported variant: {variant}")
-    with _lock:
-        if variant not in _cache:
-            _verify()
-            _cache[variant] = _load_variant(variant)
-        return _cache[variant]
-
-
-def identity(variant: str) -> str:
-    d = get_variant(variant)
-    return f"bundled word list, SCOWL 2020.12.07 {variant} ({len(d['words'])} words, {len(d['common'])} in the common tier)"
-
-
 def known(token: str, variant: str) -> bool:
-    """Hunspell-style case handling over the bundled list (personal words: caller)."""
-    d = get_variant(variant)
-    t = _norm_lookup(token)
-    low = t.lower()
-    if t == low:
-        return low in d["words"]  # lower-case token needs the lower-case entry
-    if is_title(t) or (len(t) == 1 and t.isupper()):
-        return t in d["words"] or low in d["words"]
-    if t.isupper() and len(t) >= 4:
-        return t in d["words"] or low in d["lower"]
-    return t in d["words"]
+    """Hunspell lookup, including the dictionary's case and affix rules."""
+    return bool(get_variant(variant)["dictionary"].lookup(_norm_lookup(token)))
+
+
+@lru_cache(maxsize=2048)
+def _suggest_cached(norm: str, variant: str, limit: int) -> tuple:
+    dictionary = get_variant(variant)["dictionary"]
+    out = []
+    seen = set()
+    for candidate in dictionary.suggest(norm):
+        if not candidate or candidate == norm or candidate in seen:
+            continue
+        seen.add(candidate)
+        out.append(candidate)
+        if len(out) >= limit:
+            break
+    return tuple(out)
+
+
+def suggest(token: str, variant: str, max_n: int = 8) -> list:
+    """Best-first Hunspell suggestions, bounded and without the input token."""
+    limit = max(1, min(max_n, 20))
+    return list(_suggest_cached(_norm_lookup(token), variant, limit))
 
 
 def is_common(word: str, variant: str) -> bool:

@@ -177,6 +177,9 @@ export const getEval = (docId: string) => get('/api/documents/' + encodeURICompo
 export const spellingCheck = (text: string, language: string) =>
   mut('/api/spelling/check/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, language }) });
 
+export const spellingRegionCheck = (text: string, language: string, max = 8) =>
+  mut('/api/spelling/region/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, language, max }) });
+
 export const spellingSuggest = (token: string, language: string, max = 8) =>
   get('/api/spelling/suggest/?token=' + encodeURIComponent(token) + '&language=' + encodeURIComponent(language) + '&max=' + max);
 

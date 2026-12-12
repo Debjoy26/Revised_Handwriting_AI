@@ -1,0 +1,39 @@
+Web spelling dictionary provenance
+==================================
+
+Hunspell files
+--------------
+Source: English Speller Dictionaries / SCOWL-derived Hunspell dictionaries
+Version: 2026.02.25
+Release: https://github.com/en-wl/wordlist/releases/tag/rel-2026.02.25
+Project: https://wordlist.aspell.net/dicts/
+
+Bundled standard (size 60), not "large", dictionaries:
+  en-US  <- hunspell-en_US-2026.02.25.zip      (en_US.aff / en_US.dic)
+  en-GB  <- hunspell-en_GB-ise-2026.02.25.zip  (en_GB-ise.aff / en_GB-ise.dic)
+  en-CA  <- hunspell-en_CA-2026.02.25.zip      (en_CA.aff / en_CA.dic)
+
+Release ZIP SHA-256 values, verified before extraction:
+  ac8e73310e951d88c52c2cf2ba54ceaca34f8486a81630ac8a75dc5f931179f9  hunspell-en_US-2026.02.25.zip
+  d6fbb91ae7824c52fb02f74d7bc2cd9092f130faec60f42326a59437fa7247a3  hunspell-en_GB-ise-2026.02.25.zip
+  29fe0050408c35614f22bea84338b4256962c89f5ef25dac5038325bcb86f424  hunspell-en_CA-2026.02.25.zip
+
+The .aff, .dic and upstream README files are unmodified. Their file-level
+SHA-256 values are in SHA256SUMS and are verified by the application before
+first use. The upstream README files contain the SCOWL permission notice and
+Geoff Kuenning's Ispell affix-file license. These are open-source dictionaries,
+not Microsoft, Office or Windows dictionaries.
+
+Common-tier list
+----------------
+en-US.common.txt is the unmodified SCOWL 2020.12.07 wamerican-small-derived
+list already used by this repository. Its source and license are documented in
+spelling/src/main/resources/notebookai/spelling/dict/PROVENANCE.txt. Its verbatim
+license is shipped beside this file as SCOWL-2020-COPYRIGHT.txt. The web backend
+uses the list only to generate human-readable passphrases; it is not used for
+spelling lookup or suggestion ranking.
+
+Dictionary reader
+-----------------
+Spylls 0.1.7 (pure-Python Hunspell reader), https://github.com/zverok/spylls
+License: MPL 2.0. The upstream license is shipped at backend/licenses/spylls-MPL-2.0.txt.
