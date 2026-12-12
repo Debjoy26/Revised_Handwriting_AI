@@ -23,6 +23,10 @@ services:
       - webdata:/data
     depends_on:
       - ocr-service
+    ports:
+      # Caddy (installed on the VPS host) reverse-proxies to this loopback port.
+      # Bound to 127.0.0.1 so the API is never directly public.
+      - "127.0.0.1:8000:8000"
   ocr-service:
     build: ../ocr-service
     environment:

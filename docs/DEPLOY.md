@@ -24,7 +24,16 @@ DJANGO_DEBUG=0
 API_DOMAIN=api.example.com
 FRONTEND_URL=https://app.example.com
 OCR_SERVICE_URL=http://ocr-service:8001
+NBAI_SPELLING_QUOTA=60/min
 ```
+
+The web spelling backend (US/UK/Canadian English) bundles its SCOWL-derived Hunspell
+dictionaries and the `spylls` reader inside the image (`backend/spelling/dictionaries/`),
+so there is nothing extra to mount or install in the container. `NBAI_SPELLING_QUOTA`
+bounds the authenticated `POST /api/spelling/region/` calls (suggestions for every
+flagged word in a selected OCR region); it defaults to `60/min`. Transcript and region
+checks share the same personal dictionary and per-user `spelling_lang` preference;
+neither is enabled by sending raw OCR anywhere — spelling runs in-process.
 
 For signup verification and password reset emails, replace the example
 `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` and `DEFAULT_FROM_EMAIL` with your
@@ -63,6 +72,16 @@ curl -s https://api.example.com/api/csrf/ -c jar
 To verify email delivery, sign up with an inbox you control, open the
 verification link, and log in. Then request a password reset, open the link,
 and check that you can sign in with the new password.
+
+To verify spelling (needs a logged-in session cookie in `jar` from signup/login):
+
+```sh
+curl -s -b jar -X POST https://api.example.com/api/spelling/region/ \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"teh recieve","language":"en-US"}'
+# expect a 200 JSON with an issue per word, each carrying a "suggestions" array
+# (the dictionaries load lazily inside the container on this first call)
+```
 
 ## 5. Backup / restore
 
