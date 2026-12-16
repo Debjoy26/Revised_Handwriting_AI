@@ -142,18 +142,21 @@ exactly here. Keep it current as steps complete.
   - models bind: `/opt/nbai/models` (`sha256sum -c` all OK).
 
 ### Status checklist
-**Goal now: a convincing CLIENT DEMO where the prospect signs up for real.** That needs
-uploaded images to render AND working email, so the pre-demo order is **6A → 6B → 7**.
-Postgres / gunicorn / OCR-queue are **post-sale** (see “Deferred” at the bottom).
+**Client demo is essentially READY** (backend+frontend live over HTTPS, gunicorn, persistent
+data, OCR + every‑word region spelling, and real email via Resend). Postgres / more gunicorn
+workers / OCR‑queue remain **post-sale** (see “Deferred” at the bottom).
 - [x] Step 1 backend up, `migrate`, superuser, internal `{"ok":true}`
 - [x] Step 2 frontend built + uploaded to `/var/www/handwriting/dist`
 - [x] Step 3 nginx server block (SPA + API proxy)
 - [x] Step 4 HTTPS (certbot) — padlock + 301 redirect working
-- [x] Step 5 login + OCR text + region spelling confirmed (currently **console** email)
-- [ ] **6A — persist DB/uploads on `/data` + `DATABASE_URL` hook + gunicorn (1 proc/8 threads) (start here)**
-- [ ] **6B — nginx serves `/media` + `/static` so uploaded images render (polish for demo)**
-- [ ] **7 — Resend email so the client can sign up for real (REQUIRED before demo)**
+- [x] Step 5 login + OCR text + region spelling confirmed
+- [x] **6A — DB/uploads persistent on `/var/www/handwriting/data` + `DATABASE_URL` hook + gunicorn (1 proc/8 threads)**
+- [x] **6B — uploaded images render via `/api/...` (working); `/static` nginx alias optional (admin CSS only)**
+- [x] **7 — Resend email live; port **587 STARTTLS** (2525 is blocked on this VPS), `sent: 1` verified**
 - [ ] _Post-sale: more gunicorn processes (after Postgres), Postgres via the `DATABASE_URL` hook, dedicated OCR worker/queue, `pg_dump` backups_
+- [ ] _Housekeeping: rotate the Resend API key (it was printed in chat once)._
+- [ ] _Link preview: OG tags + `og.jpg` are served; do the Facebook “Scrape Again” re-cache before relying on it._
+
 
 ### Code shipped in repo (needs VPS `git pull` + rebuild) — 2026-12-16
 - **Option B region spelling:** `POST /api/spelling/region/` now also returns `words`
@@ -164,11 +167,26 @@ Postgres / gunicorn / OCR-queue are **post-sale** (see “Deferred” at the bot
   preview bots in `frontend/public/robots.txt`. Needs the **frontend rebuild + re-upload**
   (no backend change). Re-scrape with the Facebook Sharing Debugger to clear its cache.
 
-### ⚠️ Current risk until 6A is done
-Database (`/app/db.sqlite3`) and uploads (`/app/media`) are **inside the container**, so
-**`docker compose down` / `up -d --build` / `docker system prune` will erase them.** 6A moves
-them onto the persistent `/var/www/handwriting/data` mount. (A `docker update --restart
-unless-stopped …` is set, so a reboot now recovers on its own.) If a reboot ever leaves it down:
+### Security hardening — nginx (no rebuild; applied 2026-12-16)
+- Django already defaults to `X_FRAME_OPTIONS=DENY`, `nosniff`, Argon2, owner-scoped querysets,
+  CSRF (token + `X-CSRFToken`), ORM (no raw SQL). Verified by code review.
+- Added at nginx (covers static + proxied responses): HSTS (no `includeSubDomains` — parent domain
+  is shared with a coworker), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+  `Permissions-Policy`, and a per‑IP `limit_req` (L7 soft‑throttle).
+  Files: `/etc/nginx/conf.d/nbai-ratelimit.conf` (http `limit_req_zone`) + `/etc/nginx/nbai-security.conf`
+  (included inside the `handwriting` 443 server).
+- **Manual / out of scope for me:**
+  - Rotate the Resend API key (it was shown in chat once).
+  - **Volumetric (L3/L4) DDoS needs Cloudflare** — but the parent `maxdigitaltechnologies.com`
+    DNS is **shared with the coworker**, so moving nameservers to Cloudflare affects them too.
+    Coordinate before switching; until then rely on Hostinger's baseline DDoS + our nginx limits.
+  - Optional: `fail2ban` on nginx auth logs; restrict `/admin` by IP or add 2FA for staff.
+  - Off‑site, encrypted copies of the timestamped backups (they contain `.env`).
+
+### Data durability (resolved by 6A)
+DB + uploads now live on the persistent `/var/www/handwriting/data` bind mount, and both
+containers have `restart: unless-stopped` — so rebuilds and reboots no longer lose data. If a
+reboot ever leaves the stack down, recover with:
 ```sh
 cd /opt/nbai && docker compose -f infra/compose.vps.yaml --env-file .env up -d
 ```
