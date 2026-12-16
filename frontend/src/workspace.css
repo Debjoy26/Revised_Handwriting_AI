@@ -797,6 +797,33 @@ body:has(.workspace) {
   margin-bottom: 0.45rem;
 }
 
+.review-region-spelling li[data-status='unknown'] {
+  border-left: 4px solid #d9534f;
+}
+
+.review-region-spelling li[data-status='known'] {
+  border-left: 4px solid #2e9e5b;
+}
+
+.review-region-spelling li[data-status='skipped'] {
+  opacity: 0.6;
+}
+
+.review-word-line {
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+}
+
+.review-word-ok {
+  color: #2e9e5b;
+  font-weight: 700;
+}
+
+.review-word-skip {
+  color: var(--workspace-muted);
+  font-style: italic;
+}
+
 .review-crop {
   display: block;
   max-width: 100%;

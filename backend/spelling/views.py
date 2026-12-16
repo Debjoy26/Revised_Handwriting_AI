@@ -55,9 +55,11 @@ class RegionCheckView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "bad max"}, status=400)
         try:
-            result = textscan.check(text, language, _personal(request.user))
+            personal = _personal(request.user)
+            result = textscan.check(text, language, personal)
             for issue in result["issues"]:
                 issue["suggestions"] = textscan.suggest(issue["token"], language, max_n)
+            result["words"] = textscan.annotate(text, language, personal, max_n)["words"]
         except ValueError as e:
             return Response({"detail": str(e)}, status=400)
         except RuntimeError:

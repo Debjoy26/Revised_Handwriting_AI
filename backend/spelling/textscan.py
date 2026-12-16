@@ -219,3 +219,49 @@ def suggest(token: str, variant: str, max_n: int = 8) -> list:
         if len(out) >= limit:
             break
     return out
+
+
+def annotate(text: str, variant: str, personal: set | None = None, max_suggestions: int = 8) -> dict:
+    """Every token in `text` with a status + suggestions (Option B).
+
+    Returns one entry per token: {start, end, token, status, suggestions}.
+    status is "known" (real word, still offers alternates), "unknown" (likely
+    misspelling / OCR error, offers corrections), or "skipped" (URL/number/code/
+    other-script — no suggestions). Ranges are UTF-16 [start, end).
+    """
+    if len(text) > MAX_TEXT:
+        raise ValueError(f"text longer than {MAX_TEXT} characters is refused")
+    personal = {unicodedata.normalize("NFC", w.replace("\u2019", "'")) for w in (personal or set())}
+    personal_lower = {w.lower() for w in personal}
+    skip_spans = [(m.start(), m.end()) for m in _URL_SPAN.finditer(text)]
+    skip_spans += [(m.start(), m.end()) for m in _EMAIL_SPAN.finditer(text)]
+    skip_spans += [(m.start(), m.end()) for m in _PATH_SPAN.finditer(text)]
+
+    def in_skip_span(s: int, e: int) -> bool:
+        return any(s < se and e > ss for ss, se in skip_spans)
+
+    items = []
+    checked = skipped = 0
+    truncated = False
+    for s, e in _tokenize(text):
+        if len(items) >= MAX_ISSUES:
+            truncated = True
+            break
+        token = text[s:e]
+        if in_skip_span(s, e) or _skip_reason(token) is not None:
+            skipped += 1
+            status, sugg = "skipped", []
+        else:
+            checked += 1
+            kind = _check_one(token, variant, personal, personal_lower)
+            status = "known" if kind is None else "unknown"
+            sugg = words.suggest(token, variant, max_suggestions)
+        items.append({
+            "start": utf16_offset(text, s), "end": utf16_offset(text, e),
+            "token": token, "status": status, "suggestions": sugg,
+        })
+    return {
+        "language": variant, "textLength": utf16_len(text), "words": items,
+        "truncated": truncated, "tokensChecked": checked, "tokensSkipped": skipped,
+    }
+

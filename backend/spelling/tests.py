@@ -148,6 +148,19 @@ class RegionApiTest(TestCase):
         self.assertIn("receive", issues[1]["suggestions"])
         self.assertEqual(issues[2]["suggestions"], [])
         self.assertIn("Hunspell en_US", r.json()["identity"])
+        word_list = r.json()["words"]
+        self.assertEqual([w["token"] for w in word_list], ["teh", "recieve", "zxqv"])
+        self.assertTrue(all(w["status"] in ("known", "unknown", "skipped") for w in word_list))
+
+    def test_region_lists_every_word_with_status(self):
+        r = self.client.post(
+            "/api/spelling/region/", {"text": "the quik fox", "language": "en-US"},
+            content_type="application/json",
+        )
+        by = {w["token"]: w for w in r.json()["words"]}
+        self.assertEqual(by["the"]["status"], "known")
+        self.assertEqual(by["quik"]["status"], "unknown")
+        self.assertIn("quick", by["quik"]["suggestions"])
 
     def test_region_uses_personal_dictionary(self):
         PersonalWord.objects.create(user=self.user, word="Debjoy")

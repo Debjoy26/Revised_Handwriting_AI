@@ -3,3 +3,22 @@ Disallow: /
 
 # Private beta: nothing here should be indexed. Revisit when public,
 # indexable pages exist (then allow / with a Sitemap directive).
+
+# Link/preview scrapers are allowed so shared URLs render a preview card.
+User-agent: facebookexternalhit
+Allow: /
+
+User-agent: Twitterbot
+Allow: /
+
+User-agent: LinkedInBot
+Allow: /
+
+User-agent: TelegramBot
+Allow: /
+
+User-agent: WhatsApp
+Allow: /
+
+User-agent: Discordbot
+Allow: /
