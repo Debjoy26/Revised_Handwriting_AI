@@ -70,6 +70,31 @@ class HtrTest(unittest.TestCase):
         self.assertTrue(float(px.max()) > 1.0)  # normalized contrast present
 
 
+class LlmRereadTest(unittest.TestCase):
+    def test_prompt_is_strict_and_contextual(self):
+        from ocr.llm import build_prompt
+        p = build_prompt("prev line", "next line")
+        self.assertIn("EXACTLY", p)
+        self.assertIn("prev line", p)
+        self.assertIn("next line", p)
+        self.assertIn("ONLY", p)
+
+    def test_prompt_without_context_has_no_neighbor_claims(self):
+        from ocr.llm import build_prompt
+        p = build_prompt("", "")
+        self.assertIn("EXACTLY", p)
+        self.assertNotIn("below", p)
+        self.assertNotIn("above", p)
+
+    def test_lane_disabled_without_env(self):
+        import os
+        from unittest.mock import patch
+        from ocr.llm import LlmReread
+        env = {k: v for k, v in os.environ.items() if k != "NBAI_LLM_URL"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(LlmReread.from_env())
+
+
 class BeamDecodeTest(unittest.TestCase):
     def test_beam_matches_greedy_on_clean_logits(self):
         from ocr import ctc

@@ -1,0 +1,21 @@
+# OPTIONAL L6 fallback lane (WEB_PLAN §2b): Ollama on the VPS.
+# Needs a big-RAM host tier (8 GB+ free RAM). ocr-service then sets
+#   NBAI_LLM_URL=http://<ollama-host>:11434
+#   NBAI_LLM_MODEL=<model pinned by digest, e.g. qwen2.5-vl:7b@sha256:...>
+# Start:  docker compose -f compose.ollama.yaml up -d
+# Pull:   docker exec -it compose.ollama-ollama-1 ollama pull qwen2.5-vl:7b
+# If ocr-service runs in compose.vps.yaml, attach this service to that
+# project's network (or publish 11434 on the host loopback as done here and
+# point NBAI_LLM_URL at the host IP). The lane is suggestion-only; raw OCR
+# never depends on it.
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      # Loopback only: the LLM endpoint must never be public.
+      - "127.0.0.1:11434:11434"
+volumes:
+  ollama: {}

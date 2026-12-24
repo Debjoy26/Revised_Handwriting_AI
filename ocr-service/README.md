@@ -11,6 +11,9 @@ MODELS_DIR=../models/medium python app.py     # :8001 (web-runtime medium tier)
 
 Optional L5 re-read (after models/htr/ is populated, see tools/download-htr.sh):
 NBAI_HTR=1 MODELS_DIR=../models/medium NBAI_HTR_MAX_LINES=8 python app.py
+
+Optional L6 LLM fallback (see ocr/llm.py; suggestion lane only, off by default):
+$env:NBAI_LLM_URL = "http://127.0.0.1:11434"; $env:NBAI_LLM_MODEL = "qwen2.5-vl:7b"
 python cli.py --images ../samples/handwriting-test.jpg   # real-pipeline smoke
 python -m unittest discover -s tests -v   # pure-function tests, no models/network
 ```

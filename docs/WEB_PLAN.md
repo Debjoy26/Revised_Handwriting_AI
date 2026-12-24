@@ -101,11 +101,15 @@ suggestion/review lanes.
   fields — raw text is never mutated; the frontend/spelling lane treats them
   as suggestions. GO gate: only switch on after real-page eval says CER > ~0.10
   persists.
-* **L6 LLM/VLM last resort (optional):** Ollama on the VPS re-reads only the
-  few remaining bad region crops (small crops → few tokens; surrounding
-  recognized text goes into the prompt), temperature 0, model pinned by
-  digest, output only through the spelling/region suggestion lane. Needs a
-  bigger VPS tier (8GB+ RAM); third-party hosted LLM APIs are excluded
+* **L6 LLM/VLM last resort** (implemented 2026-12-24, **off by default** —
+  safety/fallback lane): `ocr/llm.py` re-reads flagged regions that got no HTR
+  re-read, via Ollama `/api/generate` (temperature 0, strict
+  transcribe-exactly prompt, neighbor-line context, bounded
+  `NBAI_LLM_MAX_LINES=4`). Enabled by `NBAI_LLM_URL` (+ `NBAI_LLM_MODEL`
+  pinned by digest for production); unreachable Ollama never breaks OCR.
+  Results land in `llmText` — suggestion lane only, raw text never mutated.
+  Needs a bigger VPS tier (8GB+ RAM); optional stack in
+  `infra/compose.ollama.yaml`. Third-party hosted LLM APIs are excluded
   (images never leave the infrastructure).
 * License gate: `RELEASE_READINESS.md` §2.1 was drafted for the small
   commits; the medium commits need the same confirmation before external

@@ -57,6 +57,10 @@ class OcrEngine:
                 import sys
                 print(f"HTR re-read disabled: {exc}", file=sys.stderr, flush=True)
                 engine.htr = None
+        # L6 LLM/VLM fallback lane: enabled by NBAI_LLM_URL only (suggestion-only,
+        # see ocr/llm.py). Absent/unreachable Ollama never breaks the pipeline.
+        from .llm import LlmReread
+        engine.llm = LlmReread.from_env()
         return engine
 
     def identity(self) -> str:
@@ -65,6 +69,7 @@ class OcrEngine:
             f" | det score: SLOW | drop_score {DROP_SCORE} (flag only)"
             f" | ort threads {self.ort_threads}"
             + (f" | htr re-read on" if self.htr else "")
+            + (f" | {self.llm.identity()}" if self.llm else "")
         )
 
     def close(self) -> None:
@@ -140,6 +145,25 @@ class OcrEngine:
                         continue
                     regions[r_idx]["htrText"] = htr_text
                     regions[r_idx]["htrScore"] = htr_score
+                    done += 1
+            # L6: LLM/VLM fallback for flagged regions WITHOUT an HTR re-read
+            # (htr off or failed). Same suggestion-only contract via llmText.
+            if self.llm is not None:
+                max_llm = max(1, int(os.environ.get("NBAI_LLM_MAX_LINES", "4")))
+                done = 0
+                for r_idx, c_idx in enumerate(region_crop_idx):
+                    if done >= max_llm:
+                        break
+                    reg = regions[r_idx]
+                    if not reg["lowConfidence"] or "htrText" in reg:
+                        continue
+                    before = regions[r_idx - 1]["text"] if r_idx > 0 else ""
+                    after = regions[r_idx + 1]["text"] if r_idx + 1 < len(regions) else ""
+                    try:
+                        llm_text = self.llm.reread(crops[c_idx], before, after)
+                    except Exception:
+                        continue
+                    reg["llmText"] = llm_text
                     done += 1
             total_ms = (time.perf_counter() - t0) * 1000.0
             return {
