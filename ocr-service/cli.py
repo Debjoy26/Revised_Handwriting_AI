@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+import numpy as np
+
 os.environ.setdefault("MODELS_DIR", "../models")
 
 from ocr.engine import DROP_SCORE, OcrEngine
@@ -28,6 +30,7 @@ def main() -> int:
     ap.add_argument("--images", nargs="+", required=True)
     ap.add_argument("--expected", default=None, help="expected text file for single-image CER")
     ap.add_argument("--models", default=os.environ.get("MODELS_DIR", "../models"))
+    ap.add_argument("--rotate", type=int, default=0, help="90-degree clockwise steps to apply after EXIF")
     args = ap.parse_args()
     print(f"det_box_thresh={DET_BOX_THRESH} drop_score={DROP_SCORE}")
     engine = OcrEngine.open(Path(args.models))
@@ -35,6 +38,8 @@ def main() -> int:
     expected = Path(args.expected).read_text(encoding="utf-8").strip() if args.expected else None
     for img in args.images:
         bgr = imageops.decode_apply_exif(img)
+        if args.rotate % 4:
+            bgr = np.ascontiguousarray(np.rot90(bgr, k=(4 - args.rotate % 4) % 4))  # clockwise steps
         r = engine.recognize(bgr)
         print(f"== {img} ({r['width']}x{r['height']}, {r['totalMs']:.0f}ms, {len(r['regions'])} regions)")
         for reg in r["regions"]:
