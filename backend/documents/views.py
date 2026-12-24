@@ -519,7 +519,14 @@ class PageRegionReread(APIView):
             return Response({"detail": "re-read service unavailable"}, status=503)
         if r.status_code == 503:
             return Response({"detail": "no re-read lane enabled on the OCR service"}, status=503)
-        r.raise_for_status()
+        if r.status_code >= 400:
+            # Surface the OCR service's own reason (timeout, LLM failure…)
+            # instead of leaking an unhandled 500.
+            try:
+                detail = r.json().get("detail", f"re-read failed ({r.status_code})")
+            except ValueError:
+                detail = f"re-read failed ({r.status_code})"
+            return Response({"detail": detail}, status=502)
         body = r.json()
         regions[idx] = dict(regions[idx])
         regions[idx]["llmText"] = body.get("text", "")

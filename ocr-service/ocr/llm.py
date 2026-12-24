@@ -59,9 +59,9 @@ class LlmReread:
         if not url:
             return None
         try:
-            timeout = float(os.environ.get("NBAI_LLM_TIMEOUT_S", "") or 120)
+            timeout = float(os.environ.get("NBAI_LLM_TIMEOUT_S", "") or 300)
         except ValueError:
-            timeout = 120.0
+            timeout = 300.0
         return cls(
             url=url,
             model=os.environ.get("NBAI_LLM_MODEL", "moondream"),
