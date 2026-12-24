@@ -8,6 +8,10 @@ models/*.yml
 models/medium/*.onnx
 models/medium/*.yml
 models/htr/*.onnx
+
+# Throwaway TrOCR export venv + crash logs (never committed).
+.trocr-export/
+hs_err_pid*.log
 # Local overrides.
 local.properties
 

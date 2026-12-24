@@ -39,12 +39,14 @@ directory's checksums after a deliberate switch). `ocr-service` reads
 ## L5 re-read model (optional, off by default): TrOCR-base-handwritten
 `ocr-service/ocr/htr.py` re-reads `lowConfidence` regions when `NBAI_HTR=1`
 and `models/htr/` is populated. Files: `encoder.onnx`, `decoder.onnx`
-(one-off Optimum export of `microsoft/trocr-base-handwritten`, MIT — see
-`tools/download-htr.sh` header), `vocab.json` + `merges.txt` (fetched from the
-upstream repo at `resolve/main`; record checksums with `--record`),
-`checksums.sha256`. No upstream commit pin for the ONNX export: the export is
-produced locally, so byte identity comes from the recorded checksums. Raw OCR
-is never mutated — re-read output lands in `htrText`/`htrScore` fields only.
+(one-off ONNX export of `microsoft/trocr-base-handwritten`, MIT — reproducible
+with `python tools/export_trocr_onnx.py` in a throwaway venv; the split-pass
+script fits 8 GB RAM machines where a combined export OOMs), `vocab.json` +
+`merges.txt` + `config.json` (fetched from the upstream repo at
+`resolve/main`; checksums recorded in `models/htr/checksums.sha256`). No
+upstream commit pin for the ONNX export: the export is produced locally, so
+byte identity comes from the recorded checksums. Raw OCR is never mutated —
+re-read output lands in `htrText`/`htrScore` fields only.
 
 ## Previous tier (frozen Java oracle, unchanged): PP-OCRv6_small
 PP-OCRv6_small was verifiable (not merely planned): PaddlePaddle publishes
