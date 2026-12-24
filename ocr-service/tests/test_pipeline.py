@@ -1,4 +1,5 @@
 """OCR-service unit tests: no models, no network. Run: python -m unittest discover -s tests -v"""
+import json
 import math
 import unittest
 
@@ -36,6 +37,37 @@ class CtcTest(unittest.TestCase):
         from ocr import ctc
         with self.assertRaises(ValueError):
             ctc.decode(np.zeros((1, 2), dtype=np.float32), ["a", "b"])
+
+
+class HtrTest(unittest.TestCase):
+    def _mini_tokenizer(self, tmp):
+        from pathlib import Path
+        d = Path(tmp)
+        vocab = {"<s>": 0, "<pad>": 1, "</s>": 2, "ĠH": 9, "ĠHe": 10, "ĠHel": 12, "ĠHell": 13, "ĠHello": 11}
+        (d / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
+        (d / "merges.txt").write_text("Ġ H\nĠH e\nĠHe l\nĠHel l\nĠHell o\n", encoding="utf-8")
+        return d
+
+    def test_byte_bpe_roundtrip(self):
+        import tempfile
+        from ocr.htr import _ByteBpe
+        with tempfile.TemporaryDirectory() as tmp:
+            d = self._mini_tokenizer(tmp)
+            tok = _ByteBpe(d / "vocab.json", d / "merges.txt")
+            ids = tok.encode("Hello")
+            self.assertEqual(ids, [11])
+            self.assertEqual(tok.decode([11]), " Hello")
+            self.assertEqual(tok.decode([2]), "")
+
+    def test_pixel_values_layout(self):
+        import numpy as np
+        from ocr.htr import HtrEngine
+        bgr = np.zeros((20, 10, 3), dtype=np.uint8)
+        bgr[:, :5, :] = 255  # high-contrast content so normalization is visible
+        px = HtrEngine._pixel_values(None, bgr)
+        self.assertEqual(px.shape, (1, 3, 384, 384))
+        self.assertTrue((px[:, :, :, 192:] == 0).all())  # right pad untouched
+        self.assertTrue(float(px.max()) > 1.0)  # normalized contrast present
 
 
 class BeamDecodeTest(unittest.TestCase):

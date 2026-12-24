@@ -7,6 +7,7 @@ models/*.onnx
 models/*.yml
 models/medium/*.onnx
 models/medium/*.yml
+models/htr/*.onnx
 # Local overrides.
 local.properties
 

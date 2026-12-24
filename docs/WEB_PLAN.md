@@ -92,9 +92,15 @@ suggestion/review lanes.
   containers. Medium-tier latency on one dev machine varied 31s→102s for the
   same 8 MP page — re-measure before judging; the single global slot needs a
   realistic worst-case budget.
-* **L5 Targeted re-read (optional, only if CER still > ~0.10):** TrOCR
-  handwriting model (ONNX, same ORT stack) re-reads low-confidence lines on a
-  second concurrency slot so it never blocks normal pages.
+* **L5 Targeted re-read** (implemented 2026-12-24, **off by default**):
+  `ocr/htr.py` — TrOCR-base-handwritten (ONNX via Optimum export, MIT) re-reads
+  `lowConfidence` regions only, bounded by `NBAI_HTR_MAX_LINES` (default 8).
+  Enable with `NBAI_HTR=1` after `models/htr/` is populated
+  (`tools/download-htr.sh` fetches tokenizer files; ONNX export is a one-off
+  local step, see script header). Results land in `htrText`/`htrScore` region
+  fields — raw text is never mutated; the frontend/spelling lane treats them
+  as suggestions. GO gate: only switch on after real-page eval says CER > ~0.10
+  persists.
 * **L6 LLM/VLM last resort (optional):** Ollama on the VPS re-reads only the
   few remaining bad region crops (small crops → few tokens; surrounding
   recognized text goes into the prompt), temperature 0, model pinned by
