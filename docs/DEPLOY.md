@@ -275,4 +275,51 @@ must be **verified in Resend** (add its SPF/DKIM records to that domain’s Host
 - **Backups:** once on Postgres, `backup.sh` switches from tar’ing `db.sqlite3` to `pg_dump`;
   with the 6A bind mount, also include `/var/www/handwriting/data` (media) in backups.
 
+---
+
+## 9. RESUME POINT — engine tier upgrade deploy (planned 2026-12-25)
+
+The repo main branch now carries the full engine upgrade (commits `365d42f`,
+`7590974`, `7e3cf78`, `b1ad945`): PP-OCRv6_medium det+rec, det limit 1280,
+low-confidence flagging, DB line-split pass, beam decode, optional (OFF) L5
+TrOCR / L6 Ollama lanes. The VPS still runs the old small-tier image — deploy
+it with the steps below. Details: `MODEL_MANIFEST.md`, `docs/WEB_PLAN.md` §2b.
+
+### Steps (on the VPS)
+1. `cd /opt/nbai && git pull` (verify `git log --oneline -1` shows `b1ad945` or newer).
+2. Fetch the medium models (~140 MB, small tier in `models/` stays untouched):
+   ```sh
+   sh tools/download-models.sh --tier medium --record
+   ```
+   Re-run WITHOUT `--record` afterwards — it must say "keeping existing valid" ×4.
+3. Rebuild + restart (ocr-service code changed, so `--build` is required):
+   ```sh
+   docker compose -f infra/compose.vps.yaml --env-file .env up -d --build
+   ```
+   The repo compose already sets `MODELS_DIR=/models/medium`; `/opt/nbai/models`
+   is the bind source, so `models/medium/` resolves automatically. No compose edits needed.
+4. Health + identity check:
+   ```sh
+   docker compose -f infra/compose.vps.yaml --env-file .env exec ocr-service \
+     python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8001/health').read().decode())"
+   ```
+   Expect `"status":"ok"` and identity `PP-OCRv6_medium … drop_score 0.5 (flag only)`.
+5. Smoke: upload ONE real handwritten page via the app, poll until ready, then check:
+   - text quality vs the old small-tier output on the same page
+   - `totalMs` latency (dev machine showed 31–102s for an 8 MP page; VPS CPU is likely
+     slower — if a page exceeds ~120 s, set `NBAI_ORT_THREADS` in `.env` (try 2–4) and
+     restart; the single global slot makes worst-case latency the UX ceiling)
+   - regions carry `lowConfidence` flags on weak lines (nothing silently missing)
+6. Record the numbers (page → seconds, CER/WER if ground truth typed) in the
+   `docs/WEB_PLAN.md` §2b L1 bullet — this is the deployment-side eval evidence.
+
+### Rollback
+Previous image digest + `MODELS_DIR=/models` (small tier) restores the old
+behavior; small-tier files and checksums were never touched.
+
+### Not enabled on purpose
+`NBAI_HTR=1` (L5 TrOCR), `NBAI_LLM_URL` (L6 Ollama), and the medium-commit
+hosting-license confirmation (`deploy/RUNBOOK.md` step 5) stay OFF/open until
+real-page eval says otherwise / legal clears it.
+
 
