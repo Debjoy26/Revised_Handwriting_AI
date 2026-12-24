@@ -24,9 +24,10 @@ services:
     depends_on:
       - ocr-service
     ports:
-      # Caddy (installed on the VPS host) reverse-proxies to this loopback port.
+      # Host-port publish is env-driven so hosts where 8000 is taken (e.g. a
+      # shared VPS) remap in .env: NBAI_BACKEND_PUBLISH=127.0.0.1:8055.
       # Bound to 127.0.0.1 so the API is never directly public.
-      - "127.0.0.1:8000:8000"
+      - "${NBAI_BACKEND_PUBLISH:-127.0.0.1:8000}:8000"
   ocr-service:
     build: ../ocr-service
     environment:

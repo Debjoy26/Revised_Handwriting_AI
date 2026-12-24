@@ -134,8 +134,9 @@ exactly here. Keep it current as steps complete.
   Images `infra-backend` / `infra-ocr-service`; containers `infra-backend-1` /
   `infra-ocr-service-1`.
 - **Local VPS-only edits NOT in git** (re-clone would lose them — reapply if you re-clone):
-  - backend published port remapped: `127.0.0.1:8055:8000` (repo default is `8000`; changed
-    to avoid clashing with the coworker).
+  - backend published port: now **env-driven in git** — set
+    `NBAI_BACKEND_PUBLISH=127.0.0.1:8055` in `/opt/nbai/.env` (repo default stays
+    `127.0.0.1:8000` for dedicated hosts).
   - nginx serves `/` (the `dist/`) + proxies `~ ^/(api|admin|static|media)/` → `127.0.0.1:8055`.
   - frontend built with `VITE_API_BASE=https://handwriting.maxdigitaltechnologies.com`,
     uploaded to `/var/www/handwriting/dist`.
