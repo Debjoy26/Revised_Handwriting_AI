@@ -38,6 +38,62 @@ class CtcTest(unittest.TestCase):
             ctc.decode(np.zeros((1, 2), dtype=np.float32), ["a", "b"])
 
 
+class BeamDecodeTest(unittest.TestCase):
+    def test_beam_matches_greedy_on_clean_logits(self):
+        from ocr import ctc
+        table = ["blank", "a", "b", " "]
+        n = len(table)
+        # logit scale (real ORT output): strong winner + weak tail
+        step = lambda c: [9.0 if i == c else -2.0 for i in range(n)]
+        logits = np.array([
+            step(0), step(1), step(1),
+            step(0), step(2), step(3), step(3),
+        ], dtype=np.float32)
+        text, score = ctc.beam_decode(logits, table)
+        self.assertEqual(text, "ab ")
+        self.assertGreater(score, 0.5)
+        self.assertLessEqual(score, 1.0)
+
+    def test_beam_empty_scores_zero(self):
+        from ocr import ctc
+        logits = np.full((5, 4), -2.0, dtype=np.float32)
+        logits[:, 0] = 9.0  # blank wins everywhere
+        text, score = ctc.beam_decode(logits, ["blank", "a", "b", " "])
+        self.assertEqual((text, score), ("", 0.0))
+
+    def test_beam_out_of_range_class_raises(self):
+        from ocr import ctc
+        logits = np.array([[0.1, 0.9]], dtype=np.float32)
+        with self.assertRaises(ValueError):
+            ctc.beam_decode(logits, ["blank"])
+
+    def test_beam_probability_input_matches_greedy(self):
+        # PP-OCRv6 rec emits already-softmaxed per-frame probabilities.
+        from ocr import ctc
+        table = ["blank", "a", "b", " "]
+        n = len(table)
+        step = lambda c: [0.985 if i == c else 0.005 for i in range(n)]
+        logits = np.array([
+            step(0), step(1), step(1),
+            step(0), step(2), step(3), step(3),
+        ], dtype=np.float32)
+        text, score = ctc.beam_decode(logits, table)
+        self.assertEqual(text, "ab ")
+        self.assertGreater(score, 0.5)
+        self.assertLessEqual(score, 1.0)
+
+    def test_beam_width_zero_falls_back_to_greedy(self):
+        from ocr import ctc
+        table = ["blank", "a", "b", " "]
+        n = len(table)
+        step = lambda c: [9.0 if i == c else -2.0 for i in range(n)]
+        logits = np.array([step(0), step(1), step(0), step(2)], dtype=np.float32)
+        beam_text, _ = ctc.beam_decode(logits, table, beam_width=0)
+        greedy_text, greedy_score = ctc.decode(logits, table)
+        self.assertEqual(beam_text, greedy_text)
+        self.assertGreater(greedy_score, 0.5)
+
+
 class OrderTest(unittest.TestCase):
     def _line(self, x0, y, x1, h=20):
         return [[x0, y], [x1, y], [x1, y + h], [x0, y + h]]
@@ -140,6 +196,7 @@ class PipelineConstantsTest(unittest.TestCase):
         self.assertEqual((pipeline.DET_THRESH, pipeline.DET_BOX_THRESH, pipeline.DET_UNCLIP_RATIO), (0.2, 0.45, 1.4))
         self.assertEqual(pipeline.DET_SCORE_MODE, "slow")
         self.assertEqual(pipeline.DROP_SCORE, 0.5)
+        self.assertEqual(pipeline.REC_BEAM_WIDTH, 8)
         self.assertEqual(pipeline.CTC_NUM_CLASSES, 18710)
 
 

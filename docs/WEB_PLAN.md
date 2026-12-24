@@ -77,8 +77,16 @@ suggestion/review lanes.
   fixtures — meaningless text on them is documented expected behavior, not an
   accuracy result. Real accuracy cases: `handwriting-test.jpg` (medium CER
   0.149 vs small 0.224, same protocol) + the 100–200 consented pages.
-* **L4 Beam search:** CTC beam decode in `ocr/ctc.py` (no dictionary here —
-  spelling/dict rescoring lives in `backend/spelling/`).
+* **L4 Beam search** (done 2026-12-24): CTC prefix beam search in `ocr/ctc.py`
+  (`REC_BEAM_WIDTH=8`, `REC_BEAM_TOP_K=20`; 0 falls back to greedy). Handles
+  both raw-logit and PP-OCRv6's already-softmaxed per-frame probability output;
+  the blank class is always forced into the top-k candidate set (18k classes
+  can push it out on dense frames). Score = per-frame geometric mean of the
+  path probability, DROP_SCORE-compatible. Verified on `handwriting-test.jpg`:
+  text identical to greedy, CER 0.149 — beam's gains show on mid-word flips,
+  not on this sample; case errors like `ITseLf` are model-side and stay for
+  the spelling lane. No dictionary here — spelling/dict rescoring lives in
+  `backend/spelling/`.
 * **Ops note (2026-12-24):** ORT intra-op threads are set via
   `NBAI_ORT_THREADS` (default `os.cpu_count()`); useful inside CPU-limited
   containers. Medium-tier latency on one dev machine varied 31s→102s for the

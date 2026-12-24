@@ -62,6 +62,13 @@ class OcrEngine:
         if self._closed:
             raise RuntimeError("The OCR engine is closed.")
 
+    def _decode(self, logits: np.ndarray):
+        if pipeline.REC_BEAM_WIDTH:
+            return ctc.beam_decode(
+                logits, self.table, beam_width=pipeline.REC_BEAM_WIDTH, top_k=pipeline.REC_BEAM_TOP_K
+            )
+        return ctc.decode(logits, self.table)
+
     def recognize(self, bgr: np.ndarray):
         """Full pipeline. bgr: HxWx3 uint8 BGR. Returns dict with regions/combinedText."""
         import time
@@ -79,7 +86,7 @@ class OcrEngine:
                 crop, _rot = imageops.rotate_crop(bgr, np.asarray(poly, dtype=np.float64))
                 rec_in, _iw = rec_pre.preprocess(crop)
                 logits = self.rec.run(None, {"x": rec_in})[0][0]
-                lines.append(ctc.decode(np.asarray(logits, dtype=np.float32), self.table))
+                lines.append(self._decode(np.asarray(logits, dtype=np.float32)))
             # L2: low-rec-score lines are kept and flagged, never silently dropped.
             items = [(polys[i], scores[i], lines[i], lines[i][1] < DROP_SCORE) for i in range(len(polys))]
             regions = []
@@ -112,4 +119,4 @@ class OcrEngine:
             self._ensure()
             rec_in, _iw = rec_pre.preprocess(bgr)
             logits = self.rec.run(None, {"x": rec_in})[0][0]
-            return ctc.decode(np.asarray(logits, dtype=np.float32), self.table)
+            return self._decode(np.asarray(logits, dtype=np.float32))
