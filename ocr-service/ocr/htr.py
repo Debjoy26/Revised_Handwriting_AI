@@ -153,19 +153,16 @@ class HtrEngine:
             raise RuntimeError("The HTR engine is closed.")
 
     def _pixel_values(self, bgr: np.ndarray) -> np.ndarray:
+        # TrOCR's feature extractor is a PLAIN resize to 384x384 (aspect
+        # squished) — padding like a ViT classification input mismatches the
+        # training distribution and produces hallucinated text.
         h, w = bgr.shape[:2]
-        scale = IM_SIZE / max(h, w)
-        rw, rh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-        resized = np.asarray(
-            cv2_resize_bilinear(bgr, rw, rh), dtype=np.float64
-        )  # BGR HxWx3
+        resized = np.asarray(cv2_resize_bilinear(bgr, IM_SIZE, IM_SIZE), dtype=np.float64)
         rgb = resized[:, :, ::-1] * (1.0 / 255.0)
         for c in range(3):
             rgb[:, :, c] = (rgb[:, :, c] - IM_MEAN[c]) / IM_STD[c]
         chw = rgb.transpose(2, 0, 1).astype(np.float32)  # 3xHxW (RGB)
-        px = np.zeros((3, IM_SIZE, IM_SIZE), dtype=np.float32)
-        px[:, :rh, :rw] = chw  # bottom-right zero pad, aspect preserved
-        return px.reshape(1, 3, IM_SIZE, IM_SIZE)
+        return chw.reshape(1, 3, IM_SIZE, IM_SIZE)
 
     def reread(self, bgr: np.ndarray):
         """One line crop -> (text, mean token probability)."""

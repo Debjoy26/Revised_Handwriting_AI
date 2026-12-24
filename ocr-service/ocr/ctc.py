@@ -31,7 +31,8 @@ def beam_decode(logits: np.ndarray, table: list, beam_width: int = 8, top_k: int
     confidence (so DROP_SCORE semantics stay valid).
     """
     if beam_width < 1:
-        return decode(logits, table)
+        text, score = decode(logits, table)
+        return text, score, 1.0  # greedy fallback: no margin signal
     if not table or table[0] != "blank":
         raise ValueError("Decode table must start with the blank class.")
     n_classes = len(table)
@@ -83,9 +84,15 @@ def beam_decode(logits: np.ndarray, table: list, beam_width: int = 8, top_k: int
         ranked = sorted(next_beams.items(), key=lambda kv: kv[1][0] + kv[1][1], reverse=True)
         beams = dict(ranked[:beam_width])
     if not beams or n_frames == 0:
-        return "", 0.0
-    best = max(beams, key=lambda p: beams[p][0] + beams[p][1])
-    prob = beams[best][0] + beams[best][1]
-    text = best
+        return "", 0.0, 1.0
+    ranked = sorted(beams.items(), key=lambda p: beams[p[0]][0] + beams[p[0]][1], reverse=True)
+    best_prefix, best_cells = ranked[0]
+    prob = best_cells[0] + best_cells[1]
+    second_p = ranked[1][1][0] + ranked[1][1][1] if len(ranked) > 1 else 0.0
+    text = best_prefix
     score = float(prob) ** (1.0 / n_frames) if prob > 0 and text else 0.0
-    return text, score
+    # Margin: how far the winning path is ahead of the runner-up. Small margin
+    # = genuinely uncertain even when the score itself is high (confidently
+    # wrong frames) — this is the near-miss uncertainty signal.
+    margin = (prob - second_p) / prob if prob > 0 else 1.0
+    return text, score, max(0.0, margin)

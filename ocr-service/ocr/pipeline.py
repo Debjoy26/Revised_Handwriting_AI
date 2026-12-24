@@ -22,6 +22,7 @@ CTC_NUM_CLASSES = 18710
 DROP_SCORE = 0.5
 REC_BEAM_WIDTH = 8  # L4 CTC prefix beam search; 0/None falls back to greedy decode
 REC_BEAM_TOP_K = 20
+REC_MARGIN_FLAG = 0.5  # best-vs-runner-up path margin below this flags lowConfidence
 
 WORD_GAP_FACTOR = 0.6
 CROP_ROTATE_ASPECT = 1.5

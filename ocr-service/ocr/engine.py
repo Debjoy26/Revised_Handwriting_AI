@@ -46,9 +46,11 @@ class OcrEngine:
         engine = cls(models_dir, table, det, rec)
         engine.ort_threads = threads
         engine.htr = None
-        # L5 targeted re-read: enabled only when models/htr exists AND NBAI_HTR=1
+        # L5 targeted re-read: enabled only when TrOCR files exist AND NBAI_HTR=1
         # (see ocr/htr.py). Raw OCR is never mutated; results land in htrText/htrScore.
-        htr_dir = models_dir.parent / "htr"
+        # models/htr/ works whether MODELS_DIR points at models/ or models/medium.
+        htr_candidates = [models_dir / "htr", models_dir.parent / "htr"]
+        htr_dir = next((d for d in htr_candidates if (d / "encoder.onnx").is_file()), models_dir / "htr")
         if os.environ.get("NBAI_HTR") == "1":
             try:
                 from . import htr as htr_mod
@@ -83,15 +85,17 @@ class OcrEngine:
             raise RuntimeError("The OCR engine is closed.")
 
     def _decode(self, logits: np.ndarray):
-        """Returns (text, score, disagree). disagree = beam/greedy divergence —
-        a stronger uncertainty signal than score alone (a confidently-wrong
-        model scores high; disagreement marks exactly those lines)."""
+        """Returns (text, score, low_signal). low_signal combines: score below
+        DROP_SCORE, beam/greedy disagreement, and a small best-vs-runner-up
+        hypothesis margin — the near-miss uncertainty signal (a confidently
+        wrong model still scores high, but its runner-up is close behind)."""
         if pipeline.REC_BEAM_WIDTH:
-            text, score = ctc.beam_decode(
+            text, score, margin = ctc.beam_decode(
                 logits, self.table, beam_width=pipeline.REC_BEAM_WIDTH, top_k=pipeline.REC_BEAM_TOP_K
             )
             greedy_text, _ = ctc.decode(logits, self.table)
-            return text, score, text != greedy_text
+            low = text != greedy_text or margin < pipeline.REC_MARGIN_FLAG
+            return text, score, low
         text, score = ctc.decode(logits, self.table)
         return text, score, False
 

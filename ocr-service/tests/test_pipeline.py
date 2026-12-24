@@ -63,11 +63,10 @@ class HtrTest(unittest.TestCase):
         import numpy as np
         from ocr.htr import HtrEngine
         bgr = np.zeros((20, 10, 3), dtype=np.uint8)
-        bgr[:, :5, :] = 255  # high-contrast content so normalization is visible
+        bgr[:, 5:, :] = 255  # bright RIGHT half: squish keeps the right edge bright
         px = HtrEngine._pixel_values(None, bgr)
         self.assertEqual(px.shape, (1, 3, 384, 384))
-        self.assertTrue((px[:, :, :, 192:] == 0).all())  # right pad untouched
-        self.assertTrue(float(px.max()) > 1.0)  # normalized contrast present
+        self.assertTrue(float(px[:, :, :, -1].max()) > 1.0)  # right edge is squished content, not zero pad
 
 
 class LlmRereadTest(unittest.TestCase):
@@ -106,16 +105,18 @@ class BeamDecodeTest(unittest.TestCase):
             step(0), step(1), step(1),
             step(0), step(2), step(3), step(3),
         ], dtype=np.float32)
-        text, score = ctc.beam_decode(logits, table)
+        text, score, margin = ctc.beam_decode(logits, table)
         self.assertEqual(text, "ab ")
         self.assertGreater(score, 0.5)
         self.assertLessEqual(score, 1.0)
+        self.assertGreaterEqual(margin, 0.0)
+        self.assertLessEqual(margin, 1.0)
 
     def test_beam_empty_scores_zero(self):
         from ocr import ctc
         logits = np.full((5, 4), -2.0, dtype=np.float32)
         logits[:, 0] = 9.0  # blank wins everywhere
-        text, score = ctc.beam_decode(logits, ["blank", "a", "b", " "])
+        text, score, _margin = ctc.beam_decode(logits, ["blank", "a", "b", " "])
         self.assertEqual((text, score), ("", 0.0))
 
     def test_beam_out_of_range_class_raises(self):
@@ -134,10 +135,11 @@ class BeamDecodeTest(unittest.TestCase):
             step(0), step(1), step(1),
             step(0), step(2), step(3), step(3),
         ], dtype=np.float32)
-        text, score = ctc.beam_decode(logits, table)
+        text, score, margin = ctc.beam_decode(logits, table)
         self.assertEqual(text, "ab ")
         self.assertGreater(score, 0.5)
         self.assertLessEqual(score, 1.0)
+        self.assertGreater(margin, 0.0)
 
     def test_beam_width_zero_falls_back_to_greedy(self):
         from ocr import ctc
@@ -145,7 +147,7 @@ class BeamDecodeTest(unittest.TestCase):
         n = len(table)
         step = lambda c: [9.0 if i == c else -2.0 for i in range(n)]
         logits = np.array([step(0), step(1), step(0), step(2)], dtype=np.float32)
-        beam_text, _ = ctc.beam_decode(logits, table, beam_width=0)
+        beam_text, _beam_score, _margin = ctc.beam_decode(logits, table, beam_width=0)
         greedy_text, greedy_score = ctc.decode(logits, table)
         self.assertEqual(beam_text, greedy_text)
         self.assertGreater(greedy_score, 0.5)
