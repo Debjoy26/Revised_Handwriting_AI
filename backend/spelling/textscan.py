@@ -191,6 +191,35 @@ def check(text: str, variant: str, personal: set | None = None) -> dict:
     }
 
 
+# Single-substitution confusions typical of OCR/handwriting misreads. Only
+# variants that ARE dictionary words are offered, so the list stays meaningful
+# instead of the edit-distance noise a plain suggester returns for garbled words.
+_OCR_CONFUSIONS = (
+    ("I", "l"), ("l", "I"),
+    ("rn", "m"), ("m", "rn"),
+    ("vv", "w"), ("w", "vv"),
+    ("u", "v"), ("v", "u"),
+    ("h", "b"), ("b", "h"),
+    ("cl", "d"), ("d", "cl"),
+)
+
+
+def _ocr_variants(token: str, variant: str) -> list:
+    """Dictionary-valid single-substitution fixes for OCR-confused characters."""
+    outs = []
+    seen = {token}
+    for old, new in _OCR_CONFUSIONS:
+        if old in token:
+            v = token.replace(old, new, 1)
+            if v not in seen and words.known(v, variant):
+                seen.add(v)
+                outs.append(v)
+    low = token.lower()
+    if low not in seen and words.known(low, variant):
+        outs.append(low)
+    return outs
+
+
 def _split_suggestions(token: str, variant: str) -> list:
     """Useful OCR merged-word splits, including possessives."""
     if len(token) < 5:
@@ -209,11 +238,12 @@ def _split_suggestions(token: str, variant: str) -> list:
 
 
 def suggest(token: str, variant: str, max_n: int = 8) -> list:
-    """Merged-word candidates first, then best-first Hunspell suggestions."""
+    """Dictionary-valid OCR-confusion fixes first, then merged-word splits,
+    then best-first Hunspell suggestions."""
     limit = max(1, min(max_n, 20))
     norm = unicodedata.normalize("NFC", token.replace("\u2019", "'"))
     out = []
-    for candidate in _split_suggestions(norm, variant) + words.suggest(norm, variant, limit):
+    for candidate in _ocr_variants(norm, variant) + _split_suggestions(norm, variant) + words.suggest(norm, variant, limit):
         if candidate not in out:
             out.append(candidate)
         if len(out) >= limit:

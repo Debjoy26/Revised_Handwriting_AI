@@ -218,3 +218,21 @@ class PersonalApiTest(TestCase):
         self.assertEqual(r.json()["spelling_lang"], "en-GB")
         r = self.client.patch("/api/me/", {"spelling_lang": "xx"}, content_type="application/json")
         self.assertEqual(r.status_code, 400)
+
+class OcrConfusionSuggestTest(TestCase):
+    def test_case_fold_variant(self):
+        # ITseLf is a real word buried under OCR case noise.
+        self.assertIn("itself", textscan.suggest("ITseLf", "en-US")[:3])
+
+    def test_confusion_substitution(self):
+        # I/l swap inside an otherwise sound word.
+        self.assertIn("hello", textscan.suggest("heIlo", "en-US")[:3])
+
+    def test_rn_m_swap(self):
+        self.assertIn("modern", textscan.suggest("moderm", "en-US")[:3])
+
+    def test_garbage_gets_no_invented_words(self):
+        # A token far from any dictionary word must not grow fake candidates:
+        # the confusion layer only ever offers REAL dictionary words.
+        from spelling import textscan as ts
+        self.assertEqual(ts._ocr_variants("xqzjw", "en-US"), [])

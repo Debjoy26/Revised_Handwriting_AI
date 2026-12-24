@@ -92,15 +92,15 @@ suggestion/review lanes.
   containers. Medium-tier latency on one dev machine varied 31s→102s for the
   same 8 MP page — re-measure before judging; the single global slot needs a
   realistic worst-case budget.
-* **L5 Targeted re-read** (implemented 2026-12-24, **off by default**):
-  `ocr/htr.py` — TrOCR-base-handwritten (ONNX via Optimum export, MIT) re-reads
-  `lowConfidence` regions only, bounded by `NBAI_HTR_MAX_LINES` (default 8).
-  Enable with `NBAI_HTR=1` after `models/htr/` is populated
-  (`tools/download-htr.sh` fetches tokenizer files; ONNX export is a one-off
-  local step, see script header). Results land in `htrText`/`htrScore` region
-  fields — raw text is never mutated; the frontend/spelling lane treats them
-  as suggestions. GO gate: only switch on after real-page eval says CER > ~0.10
-  persists.
+* **L5 Targeted re-read** (implemented + locally verified 2026-12-25):
+  `ocr/htr.py` — TrOCR-base-handwritten (ONNX via `tools/export_trocr_onnx.py`,
+  MIT) re-reads `lowConfidence` regions only, bounded by `NBAI_HTR_MAX_LINES`
+  (default 8). Enable with `NBAI_HTR=1` after `models/htr/` holds the two
+  `.onnx` files (export run; tokenizer files + checksums already committed).
+  Results land in `htrText`/`htrScore` region fields — raw text is never
+  mutated. **Calibration fix (2026-12-25):** beam/greedy *disagreement* is now
+  also a `lowConfidence` trigger — beam's frame-mean score alone reads ~1.0
+  even for confidently-wrong lines, which silenced all flagging.
 * **L6 LLM/VLM last resort** (implemented 2026-12-24, **off by default** —
   safety/fallback lane): `ocr/llm.py` re-reads flagged regions that got no HTR
   re-read, via Ollama `/api/generate` (temperature 0, strict
@@ -159,7 +159,7 @@ and stale results are discarded instead of last-writer-wins (web JobTicket).
 
 ## 6c. Spelling assistance
 
-The backend bundles checksum-verified standard Hunspell dictionaries (`en_US`, `en_GB-ise`, `en_CA`) from the SCOWL-derived English Speller Dictionaries 2026.02.25 release. Files, release hashes and license notices live in `backend/spelling/dictionaries/`; Spylls 0.1.7 provides the pure-Python reader, so the Ubuntu/Docker backend needs no Windows or native spell-checking component. The existing personal dictionary and manual language preference apply to both transcript and region checks.
+The backend bundles checksum-verified standard Hunspell dictionaries (`en_US`, `en_GB-ise`, `en_CA`) from the SCOWL-derived English Speller Dictionaries 2026.02.25 release. Files, release hashes and license notices live in `backend/spelling/dictionaries/`; Spylls 0.1.7 provides the pure-Python reader, so the Ubuntu/Docker backend needs no Windows or native spell-checking component. The existing personal dictionary and manual language preference apply to both transcript and region checks. **OCR-confusion layer (2026-12-25):** suggestions now lead with dictionary-valid single-substitution fixes for typical handwriting/OCR confusions (I/l, rn/m, vv/w, u/v, h/b, cl/d) plus case-fold variants (`ITseLf`→`itself`) — garbled tokens stop producing meaningless nearest-neighbour words; only real dictionary words are ever offered.
 
 `POST /api/spelling/region/` checks one selected OCR region and returns suggestions for every flagged word (an empty list is valid for arbitrary OCR text). Region requests use the authenticated `spelling` throttle scope, default `NBAI_SPELLING_QUOTA=60/min`. Selecting a detected region displays all flagged words and their suggestions. A suggestion or custom replacement only builds a corrected preview that can be copied or inserted at the transcript caret; raw OCR and stored region text remain immutable, and nothing is auto-replaced.
 
