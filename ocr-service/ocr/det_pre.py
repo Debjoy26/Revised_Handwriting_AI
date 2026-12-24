@@ -1,7 +1,8 @@
-"""Detector preprocessing: DetResizeForTest 736/min + snap32 half-even + ImageNet norm."""
+"""Detector preprocessing: DetResizeForTest limit/min + snap32 half-even + ImageNet norm."""
 import math
 import numpy as np
 
+from . import pipeline
 from .imageops import resize_bilinear
 
 MEAN = (0.485, 0.456, 0.406)  # BGR stored order, matches NormalizeImage+ToCHWImage
@@ -13,13 +14,14 @@ def snap32(w: int, h: int):
     return max(int(round(w / 32.0)) * 32, 32), max(int(round(h / 32.0)) * 32, 32)
 
 
-def preprocess(bgr: np.ndarray):
+def preprocess(bgr: np.ndarray, limit_side: float = None):
+    limit = float(limit_side) if limit_side is not None else float(pipeline.DET_LIMIT_SIDE)
     src_h, src_w = bgr.shape[:2]
-    ratio = 736.0 / min(src_w, src_h) if min(src_w, src_h) < 736 else 1.0
+    ratio = limit / min(src_w, src_h) if min(src_w, src_h) < limit else 1.0
     rw, rh = int(src_w * ratio), int(src_h * ratio)
     m = max(rw, rh)
-    if m > 4000:
-        cap = 4000.0 / m
+    if m > pipeline.DET_MAX_SIDE:
+        cap = float(pipeline.DET_MAX_SIDE) / m
         rw, rh = int(rw * cap), int(rh * cap)
     rw, rh = snap32(rw, rh)
     if rw <= 0 or rh <= 0:

@@ -5,6 +5,8 @@ bin/
 # Pinned model binaries + pairing configs (reproduced by tools/download-models.sh).
 models/*.onnx
 models/*.yml
+models/medium/*.onnx
+models/medium/*.yml
 # Local overrides.
 local.properties
 

@@ -1,6 +1,42 @@
-# Model manifest — PaddleOCR PP-OCRv6_small for local Java inference
+# Model manifest — PaddleOCR PP-OCRv6 (medium = web runtime, small = Java oracle)
 
-## Selected models
+## Active tier (web runtime): PP-OCRv6_medium
+PaddlePaddle publishes official ONNX exports on Hugging Face, released with
+PaddleOCR 3.7.0 (2026-06-11). The web runtime (`ocr-service/`) runs the
+**medium** tier: detector 15.5M params, recognizer 19M params, 50 languages,
+Apache-2.0 — chosen for the largest handwritten-English recognition gap over
+small (67.8 vs 61.1, upstream model cards). The frozen Java oracle keeps the
+small tier (section below); nothing in `models/` (small) changes.
+
+| Role | HF repo | Pinned commit |
+|------|---------|---------------|
+| Detector (DB, LCNetV4 + RepLKFPN) | `PaddlePaddle/PP-OCRv6_medium_det_onnx` | `61323801669c…b576a` (full SHA in `tools/download-models.sh`) |
+| Recognizer (CTC head, EncoderWithLightSVTR) | `PaddlePaddle/PP-OCRv6_medium_rec_onnx` | `50c7eacafc52…504b` (full SHA in `tools/download-models.sh`) |
+
+Paper: arXiv 2606.13108 (`arxiv:2606.13108` tag on both repos).
+
+Medium files live in `models/medium/` (`det.onnx`, `det.yml`, `rec.onnx`,
+`rec.yml`, `checksums.sha256`), fetched with
+`sh tools/download-models.sh --tier medium` or
+`tools\download-models.ps1 -Tier medium` (the bare scripts keep the small
+tier for the frozen Java installer flow; `-Record` re-baselines the
+directory's checksums after a deliberate switch). `ocr-service` reads
+`/models/medium` via `MODELS_DIR` (`infra/compose.vps.yaml`). Verified at the pinned commits (2026-12-24):
+- `det.yml`: DB params identical to small — `thresh 0.2`, `box_thresh 0.45`,
+  `unclip_ratio 1.4`, `max_candidates 3000`; `DetResizeForTest` unset (the
+  1280/min limit stays an engine constant, `pipeline.DET_LIMIT_SIDE`).
+- `rec.yml`: `RecResizeImg` 3x48x320 + `CTCLabelDecode` with the same
+  18,708-entry `character_dict` family — decode table and engine contract
+  unchanged.
+- Medium `checksums.sha256` is recorded at the first download with
+  `--record` / `-Record`; byte identity is then enforced exactly like small.
+- Upstream I/O shapes (det `[-1,3,-1,-1]` prob map; rec `[-1,3,48,-1]`,
+  18,710-class logits) are unchanged, so `engine.py` needs no session changes.
+- Hosting license gate: `RELEASE_READINESS.md` §2.1 was drafted for the small
+  commits; the medium commits need the same confirmation before external
+  hosted GO (see deploy/RUNBOOK.md step 5).
+
+## Previous tier (frozen Java oracle, unchanged): PP-OCRv6_small
 PP-OCRv6_small was verifiable (not merely planned): PaddlePaddle publishes
 official ONNX exports on Hugging Face, released with PaddleOCR 3.7.0
 (2026-06-11). Small tier: detector 2.48M params, recognizer 5.2M params,
@@ -8,12 +44,12 @@ official ONNX exports on Hugging Face, released with PaddleOCR 3.7.0
 
 | Role | HF repo | Pinned commit |
 |------|---------|---------------|
-| Detector (DB, LCNetV4 + RepLKFPN) | `PaddlePaddle/PP-OCRv6_small_det_onnx` | `28fe5895…bfc62` (full SHA in `tools/download-models.sh`) |
-| Recognizer (CTC head, EncoderWithLightSVTR) | `PaddlePaddle/PP-OCRv6_small_rec_onnx` | `b8f84f0b…3a513` (full SHA in `tools/download-models.sh`) |
+| Detector (DB, LCNetV4 + RepLKFPN) | `PaddlePaddle/PP-OCRv6_small_det_onnx` | `28fe5895…bfc62` (full SHA in git history of this script) |
+| Recognizer (CTC head, EncoderWithLightSVTR) | `PaddlePaddle/PP-OCRv6_small_rec_onnx` | `b8f84f0b…3a513` (full SHA in git history of this script) |
 
 Paper: arXiv 2606.13108 (`arxiv:2606.13108` tag on both repos).
 
-## Required files and pairing
+## Required files and pairing (small tier, `models/`)
 | Local file | Source blob | Purpose |
 |------------|-------------|---------|
 | `models/det.onnx` (9,880,512 B) | `inference.onnx` (det repo) | DB detector graph; input BGR image NCHW, output probability map |
@@ -25,7 +61,7 @@ Paper: arXiv 2606.13108 (`arxiv:2606.13108` tag on both repos).
 `inference.json` (Paddle graph dump, not needed for ONNX Runtime) was
 deliberately NOT downloaded.
 
-## SHA-256 checksums
+## SHA-256 checksums (small tier)
 Recorded in `models/checksums.sha256` (verified 2026-11-20):
 - `det.onnx`: `d73e0058…9410e`
 - `det.yml`: `193f4352…b1516`

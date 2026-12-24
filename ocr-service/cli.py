@@ -1,6 +1,7 @@
 """M0 CLI: run the real pipeline on fixtures; prints regions + combined text + CER vs expected."""
 import argparse
 import os
+import sys
 from pathlib import Path
 
 os.environ.setdefault("MODELS_DIR", "../models")
@@ -8,6 +9,11 @@ os.environ.setdefault("MODELS_DIR", "../models")
 from ocr.engine import DROP_SCORE, OcrEngine
 from ocr.pipeline import DET_BOX_THRESH
 from ocr import imageops
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows cp1252 console vs CJK output
+except AttributeError:
+    pass
 
 
 def cer(ref: str, hyp: str) -> tuple:

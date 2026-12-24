@@ -1,6 +1,6 @@
 # Web plan — React + Django, non-monolithic (active)
 
-> Supersedes the JavaFX desktop flow for new work. Java desktop + `engine/` + `ocr-api/` (Jetty) are frozen as the measurement oracle. New runtime is web-only. No Ollama, no Mirage.
+> Supersedes the JavaFX desktop flow for new work. Java desktop + `engine/` + `ocr-api/` (Jetty) are frozen as the measurement oracle. New runtime is web-only. No Mirage. An LLM/VLM is allowed only as the last-resort suggestion layer (§2b), never inside Raw OCR.
 
 ## 1. Final structure
 
@@ -15,13 +15,14 @@ Revised_Handwriting_AI/
     documents/            models.py (Document/Page), views.py (PDF+images),
                           urls.py, admin.py (superuser all, raw readonly)
     manage.py, requirements.txt, Dockerfile, .env.example
-  ocr-service/            Python ORT+cv2 (PP-OCRv6_small candidate)
-    ocr/pipeline.py       736/4000, 0.2/0.45/1.4 SLOW, 48x320, 18710, drop 0.5
+  ocr-service/            Python ORT+cv2 (PP-OCRv6_medium det+rec)
+    ocr/pipeline.py       1280/4000, 0.2/0.45/1.4 SLOW, 48x320, 18710, drop 0.5
     app.py                GET /health, POST /ocr
     cli.py                M0 entry
     requirements.txt, Dockerfile
   shared/                 job_schema.json + contract ref (ocr-api/openapi.yaml)
-  models/                 SAME det/rec.onnx+yml+checksums (ro mount, untouched)
+  models/                 small tier (Java oracle, ro mount, untouched)
+    medium/               web runtime: det/rec.onnx+yml+checksums (pins 61323801/50c7eaca)
   eval/                   SAME fixtures + cases.tsv (regression gate)
   infra/                  compose.vps.yaml, Caddyfile (API-only), CLOUD.md
   docs/WEB_PLAN.md        this plan
@@ -34,8 +35,8 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
 
 ## 2. What remains same as before
 
-* Models: `det.onnx 9.8MB + rec.onnx 21MB`, pins `28fe5895 / b8f84f0b`, `checksums.sha256`. No retrain.
-* Pipeline rules: 736/min, 4000 max, 0.2/0.45/1.4 SLOW, bicubic + rot90≥1.5, 48×320, 18710 (space 18709), drop 0.5, tilt-aware order, EXIF applied, BGR.
+* Models (Java oracle): small `det.onnx 9.8MB + rec.onnx 21MB`, pins `28fe5895 / b8f84f0b`, `checksums.sha256` in `models/` — untouched. Web runtime: medium tier in `models/medium/` (det ≈62MB + rec ≈77MB, pins `61323801 / 50c7eaca`, same 3×48×320 input + 18,710-class CTC contract, DB params identical; `ocr-service` reads `MODELS_DIR=/models/medium`). See `MODEL_MANIFEST.md`.
+* Pipeline rules (web runtime): 1280/min, 4000 max, 0.2/0.45/1.4 SLOW, bicubic + rot90≥1.5, 48×320, 18710 (space 18709), drop 0.5, tilt-aware order, EXIF applied, BGR. The Java oracle stays 736/min.
 * Truth rules: Raw immutable, Edited separate, recognized-empty vs unrecognized distinct, no auto-correct, accepted-only export.
 * Contracts: `recognized/no_text/busy/413` semantics; image 5 MiB / 8192 px side / 30 MP pre-decode header check.
 * Concurrency: one global OCR slot (DB claim + 10-min lease); extra runs wait, stale claims stolen.
@@ -50,11 +51,57 @@ VPS: `docker compose -f compose.vps.yaml up -d` (backend + ocr-service, models r
   pipeline or model change (GO/NO-GO); never tune on ground truth.
 * Old Java tree frozen on disk as oracle — nothing deleted.
 
+## 2b. Engine accuracy plan (staged, eval-gated — web runtime only)
+
+Fixed order; each stage passes the CER/WER gate (`eval/cases.tsv` + the in-app
+100–200 consented pages) before the next starts. Never tune on ground truth.
+Raw OCR is exactly L1's output — later layers never mutate it, they only feed
+suggestion/review lanes.
+
+* **L1 Model + resize** (documented 2026-12-24): PP-OCRv6_medium det+rec in
+  `models/medium/` (pins `61323801 / 50c7eaca`), `DET_LIMIT_SIDE` 1280
+  (Java oracle stays 736). Download with
+  `tools/download-models.sh --tier medium --record` (bare runs keep the small
+  tier for the frozen installer flow). Boundary fingerprints + `tools/xcheck`
+  re-run at this step; medium `checksums.sha256` recorded via `--record`.
+* **L2 Flag, don't drop** (done 2026-12-24): low-`drop 0.5` lines stay in the
+  response marked `lowConfidence: true` instead of being discarded. Verified on
+  `handwriting-test.jpg`: the dropped `Debjoy.` region reappears (rec 0.184,
+  flagged) for the spelling/review lane.
+* **L2b Line-split pass** (done 2026-12-24, supersedes "crop upscale" priority):
+  DB merges tight adjacent lines into one contour → the line-level recognizer
+  gets a paragraph and fails. `db_post.boxes_from_bitmap` now splits tall
+  paragraph-shaped boxes by the prob-map row profile (params in `pipeline.py`,
+  regression-tested on synthetic bands). Verified: `prose.png` 1 merged box →
+  6/12 line bands. NOTE: `samples/images/*.png` are synthetic scribble
+  fixtures — meaningless text on them is documented expected behavior, not an
+  accuracy result. Real accuracy cases: `handwriting-test.jpg` (medium CER
+  0.149 vs small 0.224, same protocol) + the 100–200 consented pages.
+* **L4 Beam search:** CTC beam decode in `ocr/ctc.py` (no dictionary here —
+  spelling/dict rescoring lives in `backend/spelling/`).
+* **Ops note (2026-12-24):** ORT intra-op threads are set via
+  `NBAI_ORT_THREADS` (default `os.cpu_count()`); useful inside CPU-limited
+  containers. Medium-tier latency on one dev machine varied 31s→102s for the
+  same 8 MP page — re-measure before judging; the single global slot needs a
+  realistic worst-case budget.
+* **L5 Targeted re-read (optional, only if CER still > ~0.10):** TrOCR
+  handwriting model (ONNX, same ORT stack) re-reads low-confidence lines on a
+  second concurrency slot so it never blocks normal pages.
+* **L6 LLM/VLM last resort (optional):** Ollama on the VPS re-reads only the
+  few remaining bad region crops (small crops → few tokens; surrounding
+  recognized text goes into the prompt), temperature 0, model pinned by
+  digest, output only through the spelling/region suggestion lane. Needs a
+  bigger VPS tier (8GB+ RAM); third-party hosted LLM APIs are excluded
+  (images never leave the infrastructure).
+* License gate: `RELEASE_READINESS.md` §2.1 was drafted for the small
+  commits; the medium commits need the same confirmation before external
+  hosted GO (deploy/RUNBOOK.md step 5).
+
 ## 3. Reuse map (old work in webflow)
 
 | Old | New use |
 |---|---|
-| `models/` pins | Mounted unchanged into `ocr-service`. Candidate until P1 GO. |
+| `models/` pins | `models/` (small) stays the Java oracle; `ocr-service` mounts `models/medium/`. GO gate per §2b. |
 | `engine/` + `docs/ENGINE.md §2` | Ported 1:1 to `ocr-service/ocr/`. Parity vs `boundary-baseline-public.txt` required. Day-1 bridge: Java `OcrEngine` as sidecar until Python parity passes. |
 | `.nbai` `ProjectData/PageData` | `Document/Page` tables. Same states. |
 | `ocr-api/openapi.yaml` | Internal `backend <-> ocr-service` codes. Frontend uses `/api/documents/` with same semantics. |
@@ -102,6 +149,7 @@ The backend bundles checksum-verified standard Hunspell dictionaries (`en_US`, `
 
 * **P0 Setup — done:** scaffolds verified (frontend build pass, backend check+migrate pass, ocr health+400 pass).
 * **P1 Parity:** real inference in `ocr-service`, print exact, handwriting tracked, PDF-render delta in range. GO/NO-GO.
+* **P1b Engine tier (§2b L1):** medium det+rec in `models/medium/`, 1280 limit, fingerprints re-recorded, eval gate re-passed. GO/NO-GO.
 * **P2 Backend:** auth + admin + uploads + per-page jobs wired (sidecar → Python).
 * **P3 Frontend:** history, 409 stale-save, batch progress, accepted-only CSV/JSON export, deletion.
 * **P4 Ship:** 10-PDF test, VPS compose + TLS + backup, cloud dist, push to `Debjoy26/Revised_Handwriting_AI`.

@@ -3,7 +3,33 @@ import hashlib
 from pathlib import Path
 
 REQUIRED = ["det.onnx", "det.yml", "rec.onnx", "rec.yml", "checksums.sha256"]
-MODEL_IDENTITY = "PP-OCRv6_small (det 2.48M params + rec 5.2M params, ONNX, ONNX Runtime CPU)"
+_TIER_IDENTITY = {
+    "small": "PP-OCRv6_small (det 2.48M params + rec 5.2M params, ONNX, ONNX Runtime CPU)",
+    "medium": "PP-OCRv6_medium (det 15.5M params + rec 19M params, ONNX, ONNX Runtime CPU)",
+}
+
+
+def detect_tier(models_dir: Path) -> str:
+    """Tier name from det.yml `Global: model_name` (e.g. PP-OCRv6_medium_det)."""
+    try:
+        for line in (models_dir / "det.yml").read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("model_name:"):
+                name = stripped.split(":", 1)[1].strip()
+                for tier in _TIER_IDENTITY:
+                    if tier in name:
+                        return tier
+                break
+    except OSError:
+        pass
+    return "unknown"
+
+
+def identity(models_dir: Path) -> str:
+    tier = detect_tier(models_dir)
+    if tier in _TIER_IDENTITY:
+        return _TIER_IDENTITY[tier]
+    return "PaddleOCR det/rec ONNX (tier not recognized in det.yml model_name)"
 
 
 def parse_manifest(text: str) -> dict:

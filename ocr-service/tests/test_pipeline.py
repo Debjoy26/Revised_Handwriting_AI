@@ -74,11 +74,13 @@ class DetPreTest(unittest.TestCase):
 
     def test_min_resize_ratio(self):
         from ocr.det_pre import preprocess
-        # ratio for 100px min side must upscale toward 736
+        from ocr import pipeline
+        # ratio for 100px min side must upscale toward DET_LIMIT_SIDE (1280, web runtime)
         chw, (rh, rw, sh, sw) = preprocess(np.zeros((100, 200, 3), dtype=np.uint8))
         self.assertEqual((sh, sw), (100, 200))
         self.assertEqual(chw.shape, (1, 3, rh, rw))
-        self.assertGreaterEqual(min(rh, rw), 736 - 32)
+        self.assertGreaterEqual(min(rh, rw), pipeline.DET_LIMIT_SIDE - 32)
+        self.assertGreaterEqual(pipeline.DET_LIMIT_SIDE, 1280)
 
 
 class AssetsTest(unittest.TestCase):
@@ -105,6 +107,31 @@ class RecPreTest(unittest.TestCase):
         self.assertEqual(w, int(48 * max(320.0 / 48.0, 100.0 / 20)))
         # right pad is exactly 0.0 after normalization
         self.assertTrue((chw[0, :, :, -1] == 0.0).all())
+
+
+class DbPostSplitTest(unittest.TestCase):
+    def test_tall_merged_block_splits_into_line_bands(self):
+        import cv2  # noqa: F401  (db_post requires cv2)
+        from ocr import db_post
+        prob = np.zeros((80, 400), dtype=np.float32)
+        prob[15:26, 20:380] = 0.9   # line 1
+        prob[55:66, 20:380] = 0.9   # line 2
+        prob[15:66, 195:206] = 0.9  # bridge merges both into ONE contour
+        out = db_post.boxes_from_bitmap(prob, 400, 80)
+        self.assertEqual(len(out), 2)
+        tops = sorted(min(p[1] for p in q) for q, _s, _c in out)
+        self.assertLess(tops[0], 40)
+        self.assertGreater(tops[1], 40)
+        for q, s, _c in out:
+            self.assertGreaterEqual(s, 0.45)
+
+    def test_single_line_block_is_not_split(self):
+        import cv2  # noqa: F401
+        from ocr import db_post
+        prob = np.zeros((80, 400), dtype=np.float32)
+        prob[20:65, 30:370] = 0.9   # one tall single line
+        out = db_post.boxes_from_bitmap(prob, 400, 80)
+        self.assertEqual(len(out), 1)
 
 
 class PipelineConstantsTest(unittest.TestCase):

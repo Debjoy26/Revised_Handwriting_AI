@@ -1,8 +1,12 @@
 """OCR pipeline constants ported 1:1 from Java engine/ (see docs/ENGINE.md §2).
 
-No tuning here. PP-OCRv6_small is a candidate until M0 verifies it.
+Web runtime runs PP-OCRv6_medium (see MODEL_MANIFEST.md); DB postprocess params
+match the medium det.yml exactly (thresh 0.2, box 0.45, unclip 1.4, 3000).
+DET_LIMIT_SIDE is deliberately raised above upstream 736 to keep thin
+handwriting strokes in the probability map; the frozen Java oracle stays 736.
 """
-DET_LIMIT_SIDE = 736
+DET_LIMIT_SIDE = 1280          # web runtime (medium tier): thin handwriting strokes
+DET_LIMIT_SIDE_SMALL = 736     # frozen Java-oracle parity value (small tier)
 DET_MAX_SIDE = 4000
 DET_THRESH = 0.2
 DET_BOX_THRESH = 0.45
@@ -20,3 +24,12 @@ DROP_SCORE = 0.5
 WORD_GAP_FACTOR = 0.6
 CROP_ROTATE_ASPECT = 1.5
 EXIF_APPLY = True  # upstream ignores EXIF; we apply it deliberately
+
+# L2 (WEB_PLAN §2b): low-rec-score lines are flagged, never silently dropped.
+# L3 line-split pass: DB merges tight adjacent lines into one contour; split
+# tall merged boxes by the probability-map row profile (web runtime only).
+LINE_SPLIT_MIN_SHORT = 36.0    # min box short side (det-map px) to attempt a split
+LINE_SPLIT_MIN_ASPECT = 2.0    # long/short ratio to look paragraph-shaped
+LINE_SPLIT_T = 0.35            # row-profile threshold relative to the row max
+LINE_SPLIT_MIN_ROWS = 8        # a band shorter than this is noise, not a line
+LINE_SPLIT_GAP_ROWS = 2        # row-profile gaps shorter than this do not split

@@ -30,7 +30,7 @@ services:
   ocr-service:
     build: ../ocr-service
     environment:
-      - MODELS_DIR=/models
+      - MODELS_DIR=/models/medium
     volumes:
       - ../models:/models:ro
 volumes:
