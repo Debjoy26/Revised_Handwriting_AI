@@ -49,6 +49,8 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   const [selIdx, setSelIdx] = useState<number | null>(null);
   const [selResult, setSelResult] = useState<any>(null);
   const [rereading, setRereading] = useState(false);
+  const [allProgress, setAllProgress] = useState<string | null>(null);
+  const [rereadingAll, setRereadingAll] = useState(false);
   const [nat, setNat] = useState({ w: 0, h: 0 });
   const imgRef = React.useRef<HTMLImageElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -110,8 +112,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   }
   async function copyText(t: string) {
     try {
-      await navigator.clipboard.writeText(t);
-    } catch (e: any) {
+      await navigator.clipboard.writeText(t);    } catch (e: any) {
       setErr('copy failed: ' + e.message);
     }
   }
@@ -162,6 +163,29 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     markDirty(cur.slice(0, s) + t + cur.slice(e));
     const el = areaRef.current;
     requestAnimationFrame(() => { if (el) { el.focus(); el.selectionStart = el.selectionEnd = s + t.length; } });
+  }
+  /** Sequential LLM re-read of every meaningful region on the page (skips
+   * empty/junk and already-opinionated ones). Slow by design on CPU — the
+   * progress line keeps the user informed; raw text is never touched. */
+  async function rereadAllRegions() {
+    setRereadingAll(true);
+    setErr('');
+    try {
+      for (let i = 0; i < regions.length; i++) {
+        const t = String(regions[i]?.text || '').trim();
+        if (!t || t.length < 3 || regions[i].llmText) continue;
+        setAllProgress(`Re-reading region ${i + 1} of ${regions.length}…`);
+        try {
+          await api.regionReread(page.id, i);
+          onPrep();
+        } catch (e: any) {
+          setErr(String(e.message || e));
+        }
+      }
+    } finally {
+      setRereadingAll(false);
+      setAllProgress(null);
+    }
   }
   async function turn(dir: 1 | 3) {
     setErr('');
@@ -362,6 +386,12 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
           {regions.length > 0 && (
             <details className="review-disclosure">
               <summary>Detected regions ({regions.length})</summary>
+              <div className="workspace-actions">
+                <button type="button" className="workspace-button" disabled={rereadingAll}
+                  onClick={rereadAllRegions}>
+                  {rereadingAll ? (allProgress || 'Re-reading all regions…') : 'Re-read ALL regions with AI'}
+                </button>
+              </div>
               <ul className="review-region-list">
                 {regions.map((rg: any, i: number) => (
                   <li key={i}>
