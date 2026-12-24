@@ -135,6 +135,33 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     markDirty(text.slice(0, s) + t + text.slice(e));
     requestAnimationFrame(() => { el.focus(); el.selectionStart = el.selectionEnd = s + t.length; });
   }
+  /** Region-aware insert: REPLACES that region's raw text in the transcript
+   * (located by anchored search in reading order), instead of dropping text
+   * at a stale caret. Falls back to the caret when the raw text was edited away. */
+  function insertForRegion(i: number, t: string) {
+    const raw = String(regions[i]?.text || '');
+    const cur = text;
+    let s = -1, e = -1;
+    if (raw) {
+      let from = 0;
+      for (let k = 0; k < i; k++) {
+        const prev = String(regions[k]?.text || '');
+        const at = cur.indexOf(prev, from);
+        if (at < 0) break;
+        from = at + prev.length;
+      }
+      const at = cur.indexOf(raw, from);
+      if (at >= 0) { s = at; e = at + raw.length; }
+    }
+    if (s < 0) {
+      const el = areaRef.current;
+      s = el ? (el.selectionStart || 0) : cur.length;
+      e = el ? (el.selectionEnd || s) : s;
+    }
+    markDirty(cur.slice(0, s) + t + cur.slice(e));
+    const el = areaRef.current;
+    requestAnimationFrame(() => { if (el) { el.focus(); el.selectionStart = el.selectionEnd = s + t.length; } });
+  }
   async function turn(dir: 1 | 3) {
     setErr('');
     try {
@@ -354,7 +381,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
               <pre className="review-text">{sel.text || '(empty)'}</pre>
               <div className="workspace-actions">
                 <button type="button" className="workspace-button" onClick={() => copyText(sel.text)}>Copy region</button>
-                <button type="button" className="workspace-button" onClick={() => insertAtCaret(sel.text)}>Insert at caret</button>
+                <button type="button" className="workspace-button" onClick={() => insertForRegion(Number(selIdx), sel.text)}>Replace region in transcript</button>
               </div>
               {(sel.htrText || sel.llmText) && (
                 <div className="review-inset">
@@ -363,21 +390,21 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                     <div className="workspace-actions">
                       <pre className="review-text">TrOCR: {String(sel.htrText).trim() || '(empty)'}{sel.htrScore !== undefined && ` (${Number(sel.htrScore).toFixed(2)})`}</pre>
                       <button type="button" className="workspace-button" onClick={() => copyText(sel.htrText)}>Copy</button>
-                      <button type="button" className="workspace-button" onClick={() => insertAtCaret(sel.htrText)}>Insert at caret</button>
+                      <button type="button" className="workspace-button" onClick={() => insertForRegion(Number(selIdx), sel.htrText)}>Replace in transcript</button>
                     </div>
                   )}
                   {sel.llmText && (
                     <div className="workspace-actions">
                       <pre className="review-text">LLM (context): {String(sel.llmText).trim() || '(empty)'}</pre>
                       <button type="button" className="workspace-button" onClick={() => copyText(sel.llmText)}>Copy</button>
-                      <button type="button" className="workspace-button" onClick={() => insertAtCaret(sel.llmText)}>Insert at caret</button>
+                      <button type="button" className="workspace-button" onClick={() => insertForRegion(Number(selIdx), sel.llmText)}>Replace in transcript</button>
                     </div>
                   )}
                 </div>
               )}
               <RegionSpelling key={`${page.id}:${selIdx}`} text={String(sel.text || '')} lang={spellLang} enabled={spellOn}
                 llmText={sel.llmText} htrText={sel.htrText}
-                onCopy={copyText} onInsert={insertAtCaret} />
+                onCopy={copyText} onInsert={(t) => insertForRegion(Number(selIdx), t)} />
             </div>
           )}
           {selResult && (
