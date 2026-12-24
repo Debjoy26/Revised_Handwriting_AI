@@ -11,6 +11,9 @@ models/htr/*.onnx
 
 # Throwaway TrOCR export venv + crash logs (never committed).
 .trocr-export/
+.pip-cache/
+.hf-cache/
+.tmp/
 hs_err_pid*.log
 # Local overrides.
 local.properties
