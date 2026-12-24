@@ -11,6 +11,24 @@ from . import assets, ctc, db_post, det_pre, imageops, order, pipeline, rec_pre
 DROP_SCORE = 0.5
 
 
+def _env_int(name: str, default: int) -> int:
+    """int() from an env var that may be absent OR set to an empty string
+    (compose passes `${VAR:-}` through as ''), falling back to default."""
+    raw = os.environ.get(name, "")
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "")
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return default
+
+
 class OcrEngine:
     def __init__(self, models_dir: Path, table: list, det, rec):
         self.models_dir = models_dir
@@ -35,7 +53,7 @@ class OcrEngine:
         opts = ort.SessionOptions()
         # NBAI_ORT_THREADS overrides intra-op threads (useful inside CPU-limited
         # containers where os.cpu_count() overreports).
-        threads = max(1, int(os.environ.get("NBAI_ORT_THREADS", str(os.cpu_count() or 1))))
+        threads = _env_int("NBAI_ORT_THREADS", os.cpu_count() or 1)
         opts.intra_op_num_threads = threads
         det = ort.InferenceSession(str(models_dir / "det.onnx"), sess_options=opts)
         try:
@@ -145,7 +163,7 @@ class OcrEngine:
             # L5: targeted re-read of flagged regions only (bounded count); the
             # re-read lands in htrText/htrScore — raw text is never mutated.
             if self.htr is not None:
-                max_lines = max(1, int(os.environ.get("NBAI_HTR_MAX_LINES", "8")))
+                max_lines = _env_int("NBAI_HTR_MAX_LINES", 8)
                 done = 0
                 for r_idx, c_idx in enumerate(region_crop_idx):
                     if done >= max_lines:
@@ -163,7 +181,7 @@ class OcrEngine:
             # when an HTR reading exists — both land as separate suggestion
             # fields). Unreachable Ollama never breaks the pipeline.
             if self.llm is not None:
-                max_llm = max(1, int(os.environ.get("NBAI_LLM_MAX_LINES", "4")))
+                max_llm = _env_int("NBAI_LLM_MAX_LINES", 4)
                 done = 0
                 for r_idx, c_idx in enumerate(region_crop_idx):
                     if done >= max_llm:

@@ -49,10 +49,14 @@ class LlmReread:
         url = os.environ.get("NBAI_LLM_URL")
         if not url:
             return None
+        try:
+            timeout = float(os.environ.get("NBAI_LLM_TIMEOUT_S", "") or 120)
+        except ValueError:
+            timeout = 120.0
         return cls(
             url=url,
-            model=os.environ.get("NBAI_LLM_MODEL", "qwen2.5-vl:7b"),
-            timeout=float(os.environ.get("NBAI_LLM_TIMEOUT_S", "120")),
+            model=os.environ.get("NBAI_LLM_MODEL", "moondream"),
+            timeout=timeout,
         )
 
     def identity(self) -> str:
