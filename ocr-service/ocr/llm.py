@@ -73,7 +73,7 @@ class LlmReread:
             "prompt": build_prompt(context_before, context_after),
             "images": [base64.b64encode(png.tobytes()).decode("ascii")],
             "stream": False,
-            "options": {"temperature": 0.0, "num_predict": 256},
+            "options": {"temperature": 0.0, "num_predict": 64},
         }
         req = urllib.request.Request(
             f"{self.url}/api/generate",

@@ -55,6 +55,9 @@ services:
     image: ollama/ollama:latest
     profiles: ["llm"]
     restart: unless-stopped
+    environment:
+      # Keep the model resident between re-reads (avoid repeated cold loads).
+      - OLLAMA_KEEP_ALIVE=30m
     volumes:
       - ollama:/root/.ollama
     ports:
