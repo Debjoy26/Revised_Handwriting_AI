@@ -16,6 +16,15 @@ import json
 import os
 import urllib.request
 
+
+def _env_int(name: str, default: int) -> int:
+    """int() from an env var that may be absent OR empty (compose passthrough)."""
+    raw = os.environ.get(name, "")
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
 from . import pipeline
 
 SYSTEM_PROMPT = (
@@ -63,8 +72,20 @@ class LlmReread:
         return f"llm re-read: {self.model} @ {self.url} (suggestion lane only)"
 
     def reread(self, bgr, context_before: str = "", context_after: str = ""):
-        """One line crop (BGR) -> transcribed text. Raises on transport failure."""
+        """One line crop (BGR) -> transcribed text. Raises on transport failure.
+
+        The crop is downscaled before upload: Qwen2.5-VL emits vision tokens
+        proportional to image pixels, so a full-resolution crop costs ~1,300
+        vision tokens of CPU prompt-eval per call. A ~768px crop keeps every
+        stroke legible (the recognizer itself reads at 48px height) while
+        cutting prompt cost ~5-7x."""
         import cv2
+        h, w = bgr.shape[:2]
+        cap = _env_int("NBAI_LLM_MAX_SIDE", 768)
+        side = max(h, w)
+        if side > cap:
+            s = cap / side
+            bgr = cv2.resize(bgr, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
         ok, png = cv2.imencode(".png", bgr)
         if not ok:
             raise RuntimeError("L6 re-read: could not encode crop as PNG.")
