@@ -37,7 +37,28 @@ services:
     build: ../ocr-service
     environment:
       - MODELS_DIR=/models/medium
+      - NBAI_ORT_THREADS=${NBAI_ORT_THREADS:-}
+      # L5 re-read lane (off unless NBAI_HTR=1)
+      - NBAI_HTR=${NBAI_HTR:-}
+      - NBAI_HTR_MAX_LINES=${NBAI_HTR_MAX_LINES:-}
+      # L6 LLM fallback lane (off unless NBAI_LLM_URL is set)
+      - NBAI_LLM_URL=${NBAI_LLM_URL:-}
+      - NBAI_LLM_MODEL=${NBAI_LLM_MODEL:-}
+      - NBAI_LLM_MAX_LINES=${NBAI_LLM_MAX_LINES:-}
+      - NBAI_LLM_TIMEOUT_S=${NBAI_LLM_TIMEOUT_S:-}
     volumes:
       - ../models:/models:ro
+  # OPTIONAL L6 lane (WEB_PLAN §2b): starts only with COMPOSE_PROFILES=llm.
+  # Loopback publish is for manual pulls/inspection only; ocr-service reaches
+  # it over the compose network at http://ollama:11434.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
 volumes:
   webdata: {}
+  ollama: {}
