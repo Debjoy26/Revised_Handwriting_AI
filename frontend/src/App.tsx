@@ -376,6 +376,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                 </div>
               )}
               <RegionSpelling key={`${page.id}:${selIdx}`} text={String(sel.text || '')} lang={spellLang} enabled={spellOn}
+                llmText={sel.llmText} htrText={sel.htrText}
                 onCopy={copyText} onInsert={insertAtCaret} />
             </div>
           )}

@@ -128,13 +128,55 @@ type RegionWord = {
   suggestions: string[];
 };
 
+type WordSub = { word: string; src: 'LLM' | 'TrOCR' };
+
+function tokenizeWords(text: string): string[] {
+  return text.match(/[A-Za-z0-9'\u00C0-\u024F\u1E00-\u1EFF]+/g) || [];
+}
+
+function _normWord(w: string): string {
+  return w.toLowerCase().replace(/[^a-z0-9']/g, '');
+}
+
+/** Word-level LCS alignment between the raw region text and one re-read
+ * opinion; positions the opinion changed become per-word suggestion entries.
+ * Suggestions only — nothing is auto-replaced. */
+function alignSubstitutions(rawText: string, corrected: string, src: 'LLM' | 'TrOCR',
+  into: Record<number, WordSub[]>) {
+  const a = tokenizeWords(rawText);
+  const b = tokenizeWords(corrected);
+  const n = a.length, m = b.length;
+  if (!n || !m) return;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      dp[i][j] = _normWord(a[i]) === _normWord(b[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const push = (idx: number, w: string) => {
+    if (idx < 0 || _normWord(w) === _normWord(a[idx])) return;
+    const list = (into[idx] = into[idx] || []);
+    if (list.some((s) => _normWord(s.word) === _normWord(w))) return;
+    list.push({ word: w, src });
+  };
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (_normWord(a[i]) === _normWord(b[j])) { i++; j++; }
+    else if (i + 1 < n && j + 1 < m && _normWord(a[i + 1]) === _normWord(b[j + 1])) { push(i, b[j]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { i++; }
+    else { push(i, b[j]); j++; }
+  }
+  while (j < m) { push(n - 1, b[j]); j++; }
+}
+
 /** Region spelling (Option B): lists EVERY word. Unknown → corrections;
  *  known → alternates (catches real-word OCR errors); corrections are
- *  previewed only — raw OCR text is never rewritten. */
-export function RegionSpelling({ text, lang, enabled, onCopy, onInsert }: {
+ *  previewed only — raw OCR text is never rewritten. When the LLM/TrOCR
+ *  lanes produced a re-read, changed words surface as top suggestions. */
+export function RegionSpelling({ text, lang, enabled, llmText, htrText, onCopy, onInsert }: {
   text: string;
   lang: string;
   enabled: boolean;
+  llmText?: string;
+  htrText?: string;
   onCopy: (text: string) => void;
   onInsert: (text: string) => void;
 }) {
@@ -145,6 +187,13 @@ export function RegionSpelling({ text, lang, enabled, onCopy, onInsert }: {
   const [replacements, setReplacements] = useState<Record<number, string>>({});
   const [custom, setCustom] = useState<Record<number, string>>({});
   const requestId = React.useRef(0);
+
+  const subs = React.useMemo(() => {
+    const map: Record<number, WordSub[]> = {};
+    if (llmText) alignSubstitutions(text, llmText, 'LLM', map);
+    if (htrText) alignSubstitutions(text, htrText, 'TrOCR', map);
+    return map;
+  }, [text, llmText, htrText]);
 
   useEffect(() => {
     const id = ++requestId.current;
@@ -179,6 +228,21 @@ export function RegionSpelling({ text, lang, enabled, onCopy, onInsert }: {
   const unknownCount = words.filter((w) => w.status === 'unknown').length;
   const visible = showOnlyIssues ? words.filter((w) => w.status === 'unknown') : words;
 
+  // words[i] order mirrors the raw token order; map each API word to its
+  // position in the token list (by occurrence) to look up LLM/TrOCR subs.
+  const rawIndexOf = React.useMemo(() => {
+    const positions: Record<string, number[]> = {};
+    tokenizeWords(text).forEach((t, idx) => {
+      (positions[t] = positions[t] || []).push(idx);
+    });
+    const seen: Record<string, number> = {};
+    return words.map((w) => {
+      const k = seen[w.token] ?? 0;
+      seen[w.token] = k + 1;
+      return (positions[w.token] || [])[k];
+    });
+  }, [text, words]);
+
   if (!enabled || !text) return null;
   return (
     <section className="review-inset" aria-label="Region spelling suggestions">
@@ -196,6 +260,8 @@ export function RegionSpelling({ text, lang, enabled, onCopy, onInsert }: {
         <ul className="review-region-spelling">
           {visible.map((w) => {
             const i = words.indexOf(w);
+            const rawIdx = rawIndexOf[i];
+            const subsFor = rawIdx !== undefined ? (subs[rawIdx] || []) : [];
             return (
               <li key={`${i}-${w.start}`} data-status={w.status}>
                 <p className="review-word-line">
@@ -206,6 +272,13 @@ export function RegionSpelling({ text, lang, enabled, onCopy, onInsert }: {
                 {w.status !== 'skipped' && (
                   <>
                     <div className="workspace-actions">
+                      {subsFor.map((s) => (
+                        <button type="button" className="workspace-button" key={`${s.src}-${s.word}`}
+                          aria-pressed={replacements[i] === s.word}
+                          onClick={() => setReplacements((current) => ({ ...current, [i]: s.word }))}>
+                          {s.word} · {s.src}
+                        </button>
+                      ))}
                       {w.suggestions.map((suggestion) => (
                         <button type="button" className="workspace-button workspace-quiet" key={suggestion}
                           aria-pressed={replacements[i] === suggestion}
@@ -213,7 +286,7 @@ export function RegionSpelling({ text, lang, enabled, onCopy, onInsert }: {
                           {suggestion}
                         </button>
                       ))}
-                      {w.suggestions.length === 0 && <span className="review-word-skip">no alternates</span>}
+                      {w.suggestions.length === 0 && subsFor.length === 0 && <span className="review-word-skip">no alternates</span>}
                     </div>
                     <div className="workspace-actions review-custom-word">
                       <input type="text" aria-label={`Custom replacement for ${w.token}`}
