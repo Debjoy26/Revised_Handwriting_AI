@@ -18,9 +18,14 @@ services:
       - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD:-}
       - EMAIL_USE_TLS=${EMAIL_USE_TLS:-1}
       - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL:-Handwriting AI <noreply@example.com>}
+      - DATABASE_URL=${DATABASE_URL:-}
+      - NBAI_MEDIA_ROOT=${NBAI_MEDIA_ROOT:-}
+      - NBAI_STATIC_ROOT=${NBAI_STATIC_ROOT:-}
     volumes:
       - ../models:/models:ro
-      - webdata:/data
+      # Data root is env-driven: unset -> named volume `webdata` (fresh hosts);
+      # shared/persistent hosts set NBAI_DATA_BIND=/var/www/handwriting/data.
+      - "${NBAI_DATA_BIND:-webdata}:/data"
     depends_on:
       - ocr-service
     ports:

@@ -4,6 +4,7 @@ Covers: per-file skip, prep validation + turn-clears-crop + 409 flow,
 Restore Raw, re-extract, export labels/no-BOM/formula guard, move/delete,
 recognize proxies, identity proxy, upload throttle, per-user OCR quota.
 """
+import io
 import time
 from unittest.mock import patch
 
@@ -60,9 +61,20 @@ class UploadTest(TestCase):
         self._http = patch("documents.worker.requests.post", side_effect=mock_ocr_ok)
         self._http.start()
         self.addCleanup(self._http.stop)
+        # Synthetic corrupt fixture, generated per test run (no committed binary):
+        # valid PNG header bytes then garbage so magic-sniffing/skips stay honest.
+        import struct
+        buf = io.BytesIO()
+        buf.write(b"\x89PNG\r\n\x1a\n")  # signature
+        buf.write(struct.pack(">I", 0))  # bogus chunk length
+        buf.write(b"XXXX\x00\x00\x00\x00")  # bogus chunk type + CRC
+        buf.write(b"not-a-real-image-body")
+        self.bad_png = buf.getvalue()
 
     def test_skip_bad_files(self):
-        with open(PRINT, "rb") as good, open(r"C:\Users\DEBJOY\AppData\Local\Temp\opencode\p4batch\corrupt.png", "rb") as bad:
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        bad = SimpleUploadedFile("corrupt.png", self.bad_png, content_type="image/png")
+        with open(PRINT, "rb") as good:
             r = self.client.post("/api/documents/", {"files": [good, bad]})
         self.assertEqual(r.status_code, 201, r.content[:300])
         body = r.json()
@@ -71,8 +83,9 @@ class UploadTest(TestCase):
         self.assertIn("corrupt", body["skipped"][0]["name"])
 
     def test_all_bad_400(self):
-        with open(r"C:\Users\DEBJOY\AppData\Local\Temp\opencode\p4batch\corrupt.png", "rb") as bad:
-            r = self.client.post("/api/documents/", {"files": [bad]})
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        bad = SimpleUploadedFile("corrupt.png", self.bad_png, content_type="image/png")
+        r = self.client.post("/api/documents/", {"files": [bad]})
         self.assertEqual(r.status_code, 400)
 
     def test_huge_photo_normalized_not_rejected(self):

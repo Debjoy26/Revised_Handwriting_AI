@@ -117,3 +117,18 @@ CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 # non-proxy traffic is firewalled off (see infra/Caddyfile, docs/DEPLOY.md).
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 USE_X_FORWARDED_HOST = True
+
+# --- deployment overrides (env-guarded; dev behaviour unchanged when absent) ---
+# DATABASE_URL: production DB hook (SQLite or Postgres via dj-database-url).
+_db = None
+try:
+    import dj_database_url
+    _db = dj_database_url.config(default="")
+except Exception:
+    _db = None
+if _db:
+    DATABASES["default"].update(_db)
+    if DATABASES["default"].get("ENGINE", "").endswith("sqlite3"):
+        DATABASES["default"].setdefault("OPTIONS", {})["timeout"] = 30
+MEDIA_ROOT = Path(os.environ.get("NBAI_MEDIA_ROOT", str(BASE_DIR / "media")))
+STATIC_ROOT = Path(os.environ.get("NBAI_STATIC_ROOT", str(BASE_DIR / "static")))

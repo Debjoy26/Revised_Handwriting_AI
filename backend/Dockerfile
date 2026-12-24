@@ -3,4 +3,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+# gunicorn 1 process + 8 threads: SQLite-safe (multi-process hits write locks;
+# raise -w only after the DB moves to Postgres via DATABASE_URL).
+CMD ["gunicorn", "config.wsgi:application", "-w", "1", "--threads", "8", "-b", "0.0.0.0:8000", "-t", "120"]

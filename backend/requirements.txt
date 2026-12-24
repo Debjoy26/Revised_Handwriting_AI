@@ -9,3 +9,5 @@ pillow>=10.3
 pillow-heif>=1.9
 requests>=2.31
 spylls==0.1.7
+gunicorn>=22.0
+dj-database-url>=2.2
