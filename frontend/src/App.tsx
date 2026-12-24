@@ -356,6 +356,25 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                 <button type="button" className="workspace-button" onClick={() => copyText(sel.text)}>Copy region</button>
                 <button type="button" className="workspace-button" onClick={() => insertAtCaret(sel.text)}>Insert at caret</button>
               </div>
+              {(sel.htrText || sel.llmText) && (
+                <div className="review-inset">
+                  <h4>Re-read opinions (suggestions only)</h4>
+                  {sel.htrText && (
+                    <div className="workspace-actions">
+                      <pre className="review-text">TrOCR: {String(sel.htrText).trim() || '(empty)'}{sel.htrScore !== undefined && ` (${Number(sel.htrScore).toFixed(2)})`}</pre>
+                      <button type="button" className="workspace-button" onClick={() => copyText(sel.htrText)}>Copy</button>
+                      <button type="button" className="workspace-button" onClick={() => insertAtCaret(sel.htrText)}>Insert at caret</button>
+                    </div>
+                  )}
+                  {sel.llmText && (
+                    <div className="workspace-actions">
+                      <pre className="review-text">LLM (context): {String(sel.llmText).trim() || '(empty)'}</pre>
+                      <button type="button" className="workspace-button" onClick={() => copyText(sel.llmText)}>Copy</button>
+                      <button type="button" className="workspace-button" onClick={() => insertAtCaret(sel.llmText)}>Insert at caret</button>
+                    </div>
+                  )}
+                </div>
+              )}
               <RegionSpelling key={`${page.id}:${selIdx}`} text={String(sel.text || '')} lang={spellLang} enabled={spellOn}
                 onCopy={copyText} onInsert={insertAtCaret} />
             </div>
