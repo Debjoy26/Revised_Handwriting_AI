@@ -167,6 +167,9 @@ export const recognizeRect = (id: string, kind: 'selection' | 'line', rect: numb
 export const regionCropUrl = (id: string, idx: number) =>
   API_BASE + '/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/crop/';
 
+export const regionReread = (id: string, idx: number) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/reread/', { method: 'POST' });
+
 export const getIdentity = () => get('/api/identity/');
 
 export const setExpected = (id: string, expected_text: string) =>

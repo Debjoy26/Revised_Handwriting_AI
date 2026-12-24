@@ -48,6 +48,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [selIdx, setSelIdx] = useState<number | null>(null);
   const [selResult, setSelResult] = useState<any>(null);
+  const [rereading, setRereading] = useState(false);
   const [nat, setNat] = useState({ w: 0, h: 0 });
   const imgRef = React.useRef<HTMLImageElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -378,6 +379,23 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
               <p>Detection {Number(sel.detScore).toFixed(3)} · Recognition {Number(sel.recScore).toFixed(3)}</p>
               <img className="review-crop" src={api.regionCropUrl(page.id, Number(selIdx))}
                 alt={`Recognizer crop of region ${Number(selIdx) + 1}`} />
+              <div className="workspace-actions">
+                <button type="button" className="workspace-button workspace-quiet" disabled={rereading}
+                  onClick={async () => {
+                    setRereading(true);
+                    setErr('');
+                    try {
+                      await api.regionReread(page.id, Number(selIdx));
+                      onPrep();
+                    } catch (e: any) {
+                      setErr(String(e.message || e));
+                    } finally {
+                      setRereading(false);
+                    }
+                  }}>
+                  {rereading ? 'Re-reading with AI…' : 'Re-read with AI'}
+                </button>
+              </div>
               <pre className="review-text">{sel.text || '(empty)'}</pre>
               <div className="workspace-actions">
                 <button type="button" className="workspace-button" onClick={() => copyText(sel.text)}>Copy region</button>

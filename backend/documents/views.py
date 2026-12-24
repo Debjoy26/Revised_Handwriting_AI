@@ -467,6 +467,68 @@ class DocumentMovePage(generics.UpdateAPIView):
         return Response(self.get_serializer(doc).data)
 
 
+class PageRegionReread(APIView):
+    """On-demand LLM/TrOCR re-read of one stored region (manual, quota-bounded).
+
+    Crops the working image exactly like the region thumbnail, asks
+    ocr-service /ocr-reread (LLM preferred, TrOCR fallback) with the
+    neighboring raw texts as context, and stores the opinion as
+    regions[idx].llmText — a suggestion only; raw text stays immutable."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [OcrQuotaThrottle]
+
+    def get_queryset(self):
+        return Page.objects.filter(document__owner=self.request.user)
+
+    def post(self, request, *args, **kwargs):
+        import io
+
+        import requests
+        from django.conf import settings
+
+        from .working_image import crop_polygon, render
+
+        page = self.get_object()
+        try:
+            idx = int(kwargs.get("idx", -1))
+            poly = page.regions[idx]["polygon"]
+        except (IndexError, KeyError, TypeError, ValueError):
+            return Response({"detail": "no such region"}, status=404)
+        with page.image.open("rb") as f:
+            data = f.read()
+        try:
+            png, _, _ = render(data, page.prep or {})
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        try:
+            crop = crop_polygon(png, poly)
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        regions = page.regions or []
+        before = regions[idx - 1].get("text", "") if idx > 0 else ""
+        after = regions[idx + 1].get("text", "") if idx + 1 < len(regions) else ""
+        try:
+            r = requests.post(
+                settings.OCR_SERVICE_URL.rstrip("/") + "/ocr-reread",
+                files={"image": ("region.png", crop, "image/png")},
+                data={"before": before, "after": after},
+                timeout=300,
+            )
+        except requests.RequestException:
+            return Response({"detail": "re-read service unavailable"}, status=503)
+        if r.status_code == 503:
+            return Response({"detail": "no re-read lane enabled on the OCR service"}, status=503)
+        r.raise_for_status()
+        body = r.json()
+        regions[idx] = dict(regions[idx])
+        regions[idx]["llmText"] = body.get("text", "")
+        regions[idx]["llmSource"] = body.get("source", "llm")
+        page.regions = regions
+        page.save(update_fields=["regions"])
+        return Response({"index": idx, "region": regions[idx]})
+
+
 class PageRecognize(generics.CreateAPIView):
     """Targeted re-read of a rect (working-image px): selection (det+rec) or line (rec-only)."""
 

@@ -82,6 +82,36 @@ async def ocr_line(image: UploadFile = File(...)):
     return JSONResponse({"outcome": "recognized" if text else "no_text", "rawText": text, "score": score})
 
 
+@app.post("/ocr-reread")
+async def ocr_reread(image: UploadFile = File(...), before: str = "", after: str = ""):
+    """On-demand LLM/TrOCR re-read of one already-cropped region (L5/L6 lanes).
+
+    Prefers the LLM (sentence-context opinion); falls back to TrOCR. 503 when
+    neither lane is enabled."""
+    data = await image.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="empty_image")
+    try:
+        from PIL import Image as PilImage
+        PilImage.open(io.BytesIO(data)).verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="image_unreadable")
+    engine = get_engine()
+    if engine.llm is None and engine.htr is None:
+        raise HTTPException(status_code=503, detail="no_reread_lane_enabled")
+    bgr = imageops.decode_apply_exif(data)
+    try:
+        if engine.llm is not None:
+            text = engine.llm.reread(bgr, before or "", after or "")
+            return JSONResponse({"text": text, "source": "llm"})
+        htr_text, htr_score = engine.htr.reread(bgr)
+        return JSONResponse({"text": htr_text, "source": "htr", "score": htr_score})
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"reread_failed: {type(e).__name__}")
+
+
 def main() -> None:
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8001")))
