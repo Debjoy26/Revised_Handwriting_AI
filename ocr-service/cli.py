@@ -38,7 +38,13 @@ def main() -> int:
         r = engine.recognize(bgr)
         print(f"== {img} ({r['width']}x{r['height']}, {r['totalMs']:.0f}ms, {len(r['regions'])} regions)")
         for reg in r["regions"]:
-            print(f"  box={reg['box']} det={reg['detScore']:.3f} rec={reg['recScore']:.3f} text={reg['text']!r}")
+            extra = ""
+            if "htrText" in reg:
+                extra += f" htr={reg['htrText']!r}({reg['htrScore']:.2f})"
+            if "llmText" in reg:
+                extra += f" llm={reg['llmText']!r}"
+            print(f"  box={reg['box']} det={reg['detScore']:.3f} rec={reg['recScore']:.3f}"
+                  f"{' LOW' if reg['lowConfidence'] else ''} text={reg['text']!r}{extra}")
         print(f"-- combined --\n{r['combinedText']}\n-- end --")
         if expected is not None and len(args.images) == 1:
             e, n, v = cer(expected, r["combinedText"])

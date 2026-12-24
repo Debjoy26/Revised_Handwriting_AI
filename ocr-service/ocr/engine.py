@@ -83,11 +83,17 @@ class OcrEngine:
             raise RuntimeError("The OCR engine is closed.")
 
     def _decode(self, logits: np.ndarray):
+        """Returns (text, score, disagree). disagree = beam/greedy divergence —
+        a stronger uncertainty signal than score alone (a confidently-wrong
+        model scores high; disagreement marks exactly those lines)."""
         if pipeline.REC_BEAM_WIDTH:
-            return ctc.beam_decode(
+            text, score = ctc.beam_decode(
                 logits, self.table, beam_width=pipeline.REC_BEAM_WIDTH, top_k=pipeline.REC_BEAM_TOP_K
             )
-        return ctc.decode(logits, self.table)
+            greedy_text, _ = ctc.decode(logits, self.table)
+            return text, score, text != greedy_text
+        text, score = ctc.decode(logits, self.table)
+        return text, score, False
 
     def recognize(self, bgr: np.ndarray):
         """Full pipeline. bgr: HxWx3 uint8 BGR. Returns dict with regions/combinedText."""
@@ -110,14 +116,17 @@ class OcrEngine:
                 logits = self.rec.run(None, {"x": rec_in})[0][0]
                 lines.append(self._decode(np.asarray(logits, dtype=np.float32)))
             # L2: low-rec-score lines are kept and flagged, never silently dropped.
-            items = [(polys[i], scores[i], lines[i], lines[i][1] < DROP_SCORE) for i in range(len(polys))]
+            items = [
+                (polys[i], scores[i], lines[i], lines[i][1] < DROP_SCORE or lines[i][2])
+                for i in range(len(polys))
+            ]
             regions = []
             combined_parts = []
             region_crop_idx = []
             for disp in order.group([np.asarray(p, dtype=np.float64) for p, _s, _l, _lo in items]):
                 words = []
                 for k in disp:
-                    poly, ds, (text, rs), low = items[k]
+                    poly, ds, (text, rs, _dis), low = items[k]
                     x0, y0 = float(np.asarray(poly)[:, 0].min()), float(np.asarray(poly)[:, 1].min())
                     x1, y1 = float(np.asarray(poly)[:, 0].max()), float(np.asarray(poly)[:, 1].max())
                     regions.append({
