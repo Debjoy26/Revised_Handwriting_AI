@@ -129,6 +129,14 @@ except Exception:
 if _db:
     DATABASES["default"].update(_db)
     if DATABASES["default"].get("ENGINE", "").endswith("sqlite3"):
-        DATABASES["default"].setdefault("OPTIONS", {})["timeout"] = 30
+        # Production SQLite (single-writer): WAL lets readers run during writes,
+        # busy_timeout absorbs short lock contention from gunicorn threads +
+        # the OCR worker; IMMEDIATE takes the write lock at BEGIN so claims
+        # queue instead of failing late. (Django >= 5.1 OPTIONS.)
+        DATABASES["default"]["OPTIONS"] = {
+            "timeout": 30,
+            "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+            "transaction_mode": "IMMEDIATE",
+        }
 MEDIA_ROOT = Path(os.environ.get("NBAI_MEDIA_ROOT", str(BASE_DIR / "media")))
 STATIC_ROOT = Path(os.environ.get("NBAI_STATIC_ROOT", str(BASE_DIR / "static")))
