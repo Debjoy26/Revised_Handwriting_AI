@@ -156,7 +156,7 @@ def _ocr_page(page) -> tuple:
         r = requests.post(
             settings.OCR_SERVICE_URL.rstrip("/") + "/ocr",
             files={"image": ("page.png", data, "image/png")},
-            timeout=180,
+            timeout=600,  # busy pages on a slow CPU can legitimately take minutes
         )
         if r.status_code == 413:
             return "failed", "", []

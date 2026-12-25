@@ -177,26 +177,6 @@ class OcrEngine:
                     regions[r_idx]["htrText"] = htr_text
                     regions[r_idx]["htrScore"] = htr_score
                     done += 1
-            # L6: LLM/VLM context-aware re-read for flagged regions (runs even
-            # when an HTR reading exists — both land as separate suggestion
-            # fields). Unreachable Ollama never breaks the pipeline.
-            if self.llm is not None:
-                max_llm = _env_int("NBAI_LLM_MAX_LINES", 4)
-                done = 0
-                for r_idx, c_idx in enumerate(region_crop_idx):
-                    if done >= max_llm:
-                        break
-                    reg = regions[r_idx]
-                    if not reg["lowConfidence"]:
-                        continue
-                    before = regions[r_idx - 1]["text"] if r_idx > 0 else ""
-                    after = regions[r_idx + 1]["text"] if r_idx + 1 < len(regions) else ""
-                    try:
-                        llm_text = self.llm.reread(crops[c_idx], before, after)
-                    except Exception:
-                        continue
-                    reg["llmText"] = llm_text
-                    done += 1
             total_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "width": w, "height": h,
