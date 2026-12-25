@@ -487,12 +487,17 @@ class PageRegionReread(APIView):
         import requests
         from django.conf import settings
 
+        from .models import Page
         from .working_image import crop_polygon, render
 
-        page = self.get_object()
+        # APIView has no get_object(): owner-scoped lookup is explicit here.
+        try:
+            page = Page.objects.filter(document__owner=request.user, pk=kwargs["pk"]).get()
+        except Page.DoesNotExist:
+            return Response({"detail": "not found"}, status=404)
         try:
             idx = int(kwargs.get("idx", -1))
-            poly = page.regions[idx]["polygon"]
+            poly = (page.regions or [])[idx]["polygon"]
         except (IndexError, KeyError, TypeError, ValueError):
             return Response({"detail": "no such region"}, status=404)
         with page.image.open("rb") as f:

@@ -8,6 +8,7 @@ import io
 import time
 from unittest.mock import patch
 
+import django.core.files as django_files
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 
@@ -46,6 +47,47 @@ OCR_OK = {
 
 def mock_ocr_ok(*a, **k):
     return FakeResp(200, OCR_OK)
+
+
+def mock_reread_ok(*a, **k):
+    return FakeResp(200, {"text": "Hello world 123?", "source": "llm"})
+
+
+class RegionRereadTest(TestCase):
+    """End-to-end PageRegionReread: real image, real render/crop, mocked HTTP."""
+
+    def setUp(self):
+        from documents.models import Document, Page
+
+        self.user = User.objects.create_user(username="rr", password="correct-horse-12")
+        self.client.force_login(self.user)
+        with open(PRINT, "rb") as f:
+            doc = Document.objects.create(owner=self.user, filename="p.png", kind="image")
+            page = Page.objects.create(
+                document=doc, page_no=1, status="recognized",
+                regions=[{
+                    "polygon": [[0, 0], [900, 0], [900, 500], [0, 500]],
+                    "box": [0, 0, 900, 500], "text": "Hello world 123",
+                    "detScore": 0.9, "recScore": 0.99,
+                }],
+            )
+            page.image.save("page.png", django_files.File(f), save=True)
+        self.page = page
+
+    def test_reread_stores_opinion(self):
+        with patch("requests.post", side_effect=mock_reread_ok):
+            r = self.client.post(f"/api/pages/{self.page.id}/regions/0/reread/")
+        self.assertEqual(r.status_code, 200, r.content[:400])
+        body = r.json()
+        self.assertEqual(body["region"]["llmText"], "Hello world 123?")
+        self.page.refresh_from_db()
+        self.assertEqual(self.page.regions[0]["llmText"], "Hello world 123?")
+
+    def test_reread_with_no_regions_404(self):
+        self.page.regions = []
+        self.page.save(update_fields=["regions"])
+        r = self.client.post(f"/api/pages/{self.page.id}/regions/0/reread/")
+        self.assertEqual(r.status_code, 404)
 
 
 class UploadTest(TestCase):
