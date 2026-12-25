@@ -499,12 +499,9 @@ class PageRegionReread(APIView):
             data = f.read()
         try:
             png, _, _ = render(data, page.prep or {})
-        except ValueError as e:
-            raise serializers.ValidationError(str(e))
-        try:
             crop = crop_polygon(png, poly)
-        except ValueError as e:
-            raise serializers.ValidationError(str(e))
+        except Exception as e:  # any page-level quirk surfaces in the UI, not as a bare 500
+            return Response({"detail": f"crop failed: {type(e).__name__}: {e}"}, status=502)
         regions = page.regions or []
         before = regions[idx - 1].get("text", "") if idx > 0 else ""
         after = regions[idx + 1].get("text", "") if idx + 1 < len(regions) else ""

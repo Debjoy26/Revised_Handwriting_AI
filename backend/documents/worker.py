@@ -196,11 +196,8 @@ def _llm_pass(page_pk: str, ocr_rev: int) -> None:
                     original = f.read()
                 try:
                     png, _, _ = render(original, p.prep or {})
-                except ValueError:
-                    continue
-                try:
                     crop = crop_polygon(png, regions[idx]["polygon"])
-                except (ValueError, KeyError, TypeError):
+                except Exception:
                     continue
                 r = requests.post(
                     settings.OCR_SERVICE_URL.rstrip("/") + "/ocr-reread",
