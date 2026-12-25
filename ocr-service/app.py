@@ -4,7 +4,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 from ocr.engine import DROP_SCORE, OcrEngine
@@ -83,7 +83,7 @@ async def ocr_line(image: UploadFile = File(...)):
 
 
 @app.post("/ocr-reread")
-async def ocr_reread(image: UploadFile = File(...), before: str = "", after: str = ""):
+async def ocr_reread(image: UploadFile = File(...), before: str = Form(""), after: str = Form("")):
     """On-demand LLM/TrOCR re-read of one already-cropped region (L5/L6 lanes).
 
     Prefers the LLM (sentence-context opinion); falls back to TrOCR. 503 when
