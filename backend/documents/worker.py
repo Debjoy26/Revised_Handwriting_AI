@@ -11,6 +11,8 @@ Two guards, mirroring the desktop JobTicket + single inference slot:
 """
 import datetime
 import logging
+import os
+import re
 import threading
 import time
 
@@ -130,6 +132,11 @@ def _run_locked(doc_id: str) -> None:
         updated = Page.objects.filter(pk=p.pk, prep_rev=p.prep_rev).update(**update)
         if not updated:
             log.info("discarded stale result for page %s", p.pk)
+        elif outcome == "recognized":
+            # LLM pass runs in the BACKGROUND after recognition — the page is
+            # usable immediately, opinions attach as they complete. Inline LLM
+            # made /ocr exceed every downstream timeout; this is the fix.
+            _spawn_llm_pass(p.pk, p.prep_rev)
     # Reconcile the document.
     current = list(doc.pages.order_by("page_no"))
     if any(p.ocr_rev != p.prep_rev for p in current):
@@ -140,6 +147,90 @@ def _run_locked(doc_id: str) -> None:
     doc.status = "ready" if ok else "failed"
     doc.error = "" if ok else f"all {failed} page(s) failed"
     doc.save(update_fields=["status", "error"])
+
+
+_llm_pass_semaphore = threading.Semaphore(1)  # one background LLM pass at a time on CPU
+
+
+def _spawn_llm_pass(page_pk: str, ocr_rev: int) -> None:
+    """Fire-and-forget background LLM pass for a freshly recognized page."""
+    if os.environ.get("NBAI_AUTO_LLM_PASS", "1").strip() == "0":
+        return
+    t = threading.Thread(target=_llm_pass, args=(page_pk, ocr_rev), daemon=True)
+    t.start()
+
+
+def _llm_pass(page_pk: str, ocr_rev: int) -> None:
+    """Sequential qwen re-read of this page's meaningful regions (bounded),
+    writing llmText into stored regions as calls complete. Skips quietly when
+    no lane is enabled (ocr-service returns 503) or the page changed."""
+    from .models import Page
+
+    from django.db import close_old_connections
+
+    max_lines = max(1, int(os.environ.get("NBAI_LLM_MAX_LINES", "") or 8))
+    skip_re = re.compile(r"\S{3,}")
+    with _llm_pass_semaphore:
+        try:
+            close_old_connections()
+            done = 0
+            for idx in range(48):
+                p = Page.objects.get(pk=page_pk)
+                if p.ocr_rev != ocr_rev or p.status != "recognized":
+                    return  # page changed meanwhile; opinions are stale by definition
+                regions = p.regions or []
+                if idx >= len(regions):
+                    return
+                reg = regions[idx]
+                text = str(reg.get("text", "") or "")
+                if not skip_re.search(text) or reg.get("llmText"):
+                    continue
+                if done >= max_lines:
+                    return
+                before = str(regions[idx - 1].get("text", "")) if idx > 0 else ""
+                after = str(regions[idx + 1].get("text", "")) if idx + 1 < len(regions) else ""
+                # Crop exactly like the region thumbnail (working-image pixels).
+                from .working_image import crop_polygon, render
+
+                with p.image.open("rb") as f:
+                    original = f.read()
+                try:
+                    png, _, _ = render(original, p.prep or {})
+                except ValueError:
+                    continue
+                try:
+                    crop = crop_polygon(png, regions[idx]["polygon"])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                r = requests.post(
+                    settings.OCR_SERVICE_URL.rstrip("/") + "/ocr-reread",
+                    files={"image": ("region.png", crop, "image/png")},
+                    data={"before": before, "after": after},
+                    timeout=300,
+                )
+                if r.status_code == 503:
+                    return  # lane not enabled
+                if r.status_code != 200:
+                    continue
+                body = r.json()
+                if not body.get("text"):
+                    continue
+                p = Page.objects.get(pk=page_pk)
+                if p.ocr_rev != ocr_rev:
+                    return
+                regions = p.regions or []
+                if idx < len(regions) and not regions[idx].get("llmText"):
+                    regions[idx] = dict(regions[idx])
+                    regions[idx]["llmText"] = body["text"]
+                    regions[idx]["llmSource"] = body.get("source", "llm")
+                    Page.objects.filter(pk=page_pk).update(regions=regions)
+                done += 1
+        except Page.DoesNotExist:
+            return
+        except Exception as e:
+            log.info("llm pass page %s stopped: %s", page_pk, e)
+        finally:
+            close_old_connections()
 
 
 def _ocr_page(page) -> tuple:
