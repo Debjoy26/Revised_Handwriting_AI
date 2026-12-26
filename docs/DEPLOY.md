@@ -143,6 +143,8 @@ exactly here. Keep it current as steps complete.
   - models bind: `/opt/nbai/models` (`sha256sum -c` all OK).
 
 ### Status checklist
+> **Phase 1 multi-user upgrade (Postgres + job queue + worker pools):** see **`docs/UPGRADE_PHASE1.md`** for the cutover runbook and **`docs/ROLLBACK.md`** for one-command rollback (`pre-phase1-stable` tag). The notes below describe the pre-Phase-1 single-process deployment.
+
 **Client demo is essentially READY** (backend+frontend live over HTTPS, gunicorn, persistent
 data, OCR + every‑word region spelling, and real email via Resend). Postgres / more gunicorn
 workers / OCR‑queue remain **post-sale** (see “Deferred” at the bottom).
