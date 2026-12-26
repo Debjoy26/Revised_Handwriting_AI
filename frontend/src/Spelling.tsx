@@ -5,13 +5,17 @@ import * as api from './api';
  * Suggestion-first spelling panel. Never replaces anything without a click.
  * Ignores are session-only; the personal dictionary persists per user.
  */
-export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelect }: {
+export type RegionLlmSuggestion = { index: number; raw: string; llmText: string };
+
+export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelect, llmSuggestions = [], onReplaceRegion }: {
   text: string;
   textRev: number;
   lang: string;
   enabled: boolean;
   onReplace: (start: number, end: number, token: string, replacement: string) => void;
   onSelect: (start: number, end: number) => void;
+  llmSuggestions?: RegionLlmSuggestion[];
+  onReplaceRegion?: (index: number, text: string) => void;
 }) {
   const [issues, setIssues] = useState<any[]>([]);
   const [sel, setSel] = useState<number | null>(null);
@@ -71,21 +75,37 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
     setSel(null);
   }
 
-  if (!enabled) return null;
-  if (!text) return null;
-  if (!issues.length) return (
-    <div className="review-spelling">
-      <span>No spelling issues found</span>
-      <button type="button" className="workspace-button workspace-quiet" onClick={() => setTick((t) => t + 1)}>Recheck</button>
+  if (!enabled && llmSuggestions.length === 0) return null;
+  const llmBlock = llmSuggestions.length > 0 && onReplaceRegion && (
+    <div className="review-inset" aria-label="LLM context suggestions by region">
+      <h4>LLM context suggestions ({llmSuggestions.length})</h4>
+      <ul className="review-region-spelling">
+        {llmSuggestions.map((s) => (
+          <li key={s.index}>
+            <p className="review-word-line"><b>Region {s.index + 1}</b> · LLM context</p>
+            <p className="review-word-skip">OCR: {s.raw || '(empty)'}</p>
+            <p><b>{s.llmText}</b></p>
+            <div className="workspace-actions">
+              <button type="button" className="workspace-button workspace-primary"
+                onClick={() => onReplaceRegion(s.index, s.llmText)}>
+                Replace region {s.index + 1} in transcript
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
     </div>
   );
-  const cur = sel !== null ? visible[sel] : null;
+  if (!enabled || !text) return llmBlock || null;
+  const cur = sel !== null && sel < visible.length ? visible[sel] : null;
   return (
     <section className="review-spelling-panel">
       <div className="review-spelling">
         <h4>Spelling suggestions ({visible.length})</h4>
         <button type="button" className="workspace-button workspace-quiet" onClick={() => setTick((t) => t + 1)}>Recheck</button>
       </div>
+      {issues.length === 0 && <p>No spelling issues found</p>}
+      {issues.length > 0 && (
       <ul className="review-region-list">
         {visible.map((it: any, i: number) => (
           <li key={i}>
@@ -95,6 +115,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
           </li>
         ))}
       </ul>
+      )}
       {cur && (
         <div className="review-inset">
           <p>Suggestions for <b>{cur.token}</b>{sugg === null ? '…' : ''}</p>
@@ -116,6 +137,7 @@ export function SpellingPanel({ text, textRev, lang, enabled, onReplace, onSelec
           </div>
         </div>
       )}
+      {llmBlock}
     </section>
   );
 }
@@ -130,8 +152,31 @@ type RegionWord = {
 
 type WordSub = { word: string; src: 'LLM' | 'TrOCR' };
 
+/** Same token spans as backend spelling.textscan._tokenize, so words[k] from
+ * /api/spelling/region/ maps 1:1 to token index k (and by UTF-16 start offset). */
+export function tokenizeSpans(text: string): Array<{ start: number; end: number; token: string }> {
+  const isAlnum = (c: string) => /[\p{L}\p{N}]/u.test(c);
+  const isWord = (c: string) => /[\p{L}\p{N}\p{M}]/u.test(c);
+  const out: Array<{ start: number; end: number; token: string }> = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    if (!isAlnum(text[i])) { i++; continue; }
+    const s = i;
+    i++;
+    while (i < n && isWord(text[i])) i++;
+    while (i < n && (text[i] === "'" || text[i] === '\u2019' || text[i] === '-' || text[i] === '\u2010' || text[i] === '\u2011')
+      && i + 1 < n && isAlnum(text[i + 1])) {
+      i++;
+      while (i < n && isWord(text[i])) i++;
+    }
+    out.push({ start: s, end: i, token: text.slice(s, i) });
+  }
+  return out;
+}
+
 function tokenizeWords(text: string): string[] {
-  return text.match(/[A-Za-z0-9'\u00C0-\u024F\u1E00-\u1EFF]+/g) || [];
+  return tokenizeSpans(text).map((t) => t.token);
 }
 
 function _normWord(w: string): string {
@@ -141,7 +186,7 @@ function _normWord(w: string): string {
 /** Word-level LCS alignment between the raw region text and one re-read
  * opinion; positions the opinion changed become per-word suggestion entries.
  * Suggestions only — nothing is auto-replaced. */
-function alignSubstitutions(rawText: string, corrected: string, src: 'LLM' | 'TrOCR',
+export function alignSubstitutions(rawText: string, corrected: string, src: 'LLM' | 'TrOCR',
   into: Record<number, WordSub[]>) {
   const a = tokenizeWords(rawText);
   const b = tokenizeWords(corrected);
@@ -212,42 +257,45 @@ export function RegionSpelling({ text, lang, enabled, llmText, htrText, onCopy, 
     });
   }, [text, lang, enabled]);
 
+  // Base token list: API words when loaded, local token spans otherwise (so LLM
+  // context suggestions are visible immediately and even if spelling is off).
+  const rows: RegionWord[] = words.length > 0 ? words : tokenizeSpans(text).map((t) => ({
+    start: t.start, end: t.end, token: t.token, status: 'skipped', suggestions: [],
+  }));
+  // Map each row to its token index in tokenizeSpans(text) via UTF-16 start offset
+  // (exact even for hyphens/apostrophes, never confused by repeated words).
+  const rawIndexOf = React.useMemo(() => {
+    const byStart = new Map<number, number>();
+    tokenizeSpans(text).forEach((t, idx) => { if (!byStart.has(t.start)) byStart.set(t.start, idx); });
+    return rows.map((w, k) => byStart.get(w.start) ?? k);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, rows]);
+
   const corrected = React.useMemo(() => {
     let cursor = 0;
     let out = '';
-    for (let i = 0; i < words.length; i++) {
-      const w = words[i];
+    for (let i = 0; i < rows.length; i++) {
+      const w = rows[i];
       const replacement = replacements[i];
       if (replacement === undefined || text.slice(w.start, w.end) !== w.token) continue;
       out += text.slice(cursor, w.start) + replacement;
       cursor = w.end;
     }
     return out + text.slice(cursor);
-  }, [text, words, replacements]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, rows, replacements]);
   const hasCorrections = Object.keys(replacements).length > 0;
-  const unknownCount = words.filter((w) => w.status === 'unknown').length;
-  const visible = showOnlyIssues ? words.filter((w) => w.status === 'unknown') : words;
+  const unknownCount = rows.filter((w) => w.status === 'unknown').length;
+  const llmCount = Object.keys(subs).filter((k) => (subs[Number(k)] || []).length > 0).length;
+  const visible = showOnlyIssues
+    ? rows.filter((w, k) => w.status === 'unknown' || (subs[rawIndexOf[k]] || []).length > 0)
+    : rows;
 
-  // words[i] order mirrors the raw token order; map each API word to its
-  // position in the token list (by occurrence) to look up LLM/TrOCR subs.
-  const rawIndexOf = React.useMemo(() => {
-    const positions: Record<string, number[]> = {};
-    tokenizeWords(text).forEach((t, idx) => {
-      (positions[t] = positions[t] || []).push(idx);
-    });
-    const seen: Record<string, number> = {};
-    return words.map((w) => {
-      const k = seen[w.token] ?? 0;
-      seen[w.token] = k + 1;
-      return (positions[w.token] || [])[k];
-    });
-  }, [text, words]);
-
-  if (!enabled || !text) return null;
+  if (!text) return null;
   return (
     <section className="review-inset" aria-label="Region spelling suggestions">
       <div className="review-spelling">
-        <h4>Region spelling ({unknownCount} flagged)</h4>
+        <h4>Region spelling ({unknownCount} flagged{llmCount ? ` · ${llmCount} LLM` : ''})</h4>
         <button type="button" className="workspace-button workspace-quiet"
           aria-pressed={showOnlyIssues} onClick={() => setShowOnlyIssues((v) => !v)}>
           {showOnlyIssues ? 'Show all words' : 'Show only issues'}
@@ -255,21 +303,23 @@ export function RegionSpelling({ text, lang, enabled, llmText, htrText, onCopy, 
       </div>
       {loading && <p role="status">Checking every word…</p>}
       {error && <p className="workspace-alert is-error" role="alert">{error}</p>}
-      {!loading && !error && words.length === 0 && <p>No words to check in this region.</p>}
-      {!loading && !error && visible.length > 0 && (
+      {!loading && !error && rows.length === 0 && <p>No words to check in this region.</p>}
+      {!error && visible.length > 0 && (
         <ul className="review-region-spelling">
           {visible.map((w) => {
-            const i = words.indexOf(w);
+            const i = rows.indexOf(w);
             const rawIdx = rawIndexOf[i];
             const subsFor = rawIdx !== undefined ? (subs[rawIdx] || []) : [];
+            const showSugg = w.status !== 'skipped' || subsFor.length > 0;
             return (
               <li key={`${i}-${w.start}`} data-status={w.status}>
                 <p className="review-word-line">
                   {w.status === 'known' && <><span className="review-word-ok" aria-label="spelled correctly">✓</span> {w.token}</>}
                   {w.status === 'unknown' && <b>{w.token}</b>}
                   {w.status === 'skipped' && <span className="review-word-skip">{w.token}</span>}
+                  {subsFor.some((s) => s.src === 'LLM') && <span className="review-word-skip"> · LLM suggests a change</span>}
                 </p>
-                {w.status !== 'skipped' && (
+                {showSugg && (
                   <>
                     <div className="workspace-actions">
                       {subsFor.map((s) => (
@@ -320,7 +370,7 @@ export function RegionSpelling({ text, lang, enabled, llmText, htrText, onCopy, 
           <pre className="review-text">{corrected}</pre>
           <div className="workspace-actions">
             <button type="button" className="workspace-button" onClick={() => onCopy(corrected)}>Copy corrected region</button>
-            <button type="button" className="workspace-button" onClick={() => onInsert(corrected)}>Insert corrected region at caret</button>
+            <button type="button" className="workspace-button" onClick={() => onInsert(corrected)}>Replace this region in transcript</button>
             <button type="button" className="workspace-button workspace-quiet" onClick={() => setReplacements({})}>Reset corrections</button>
           </div>
         </div>

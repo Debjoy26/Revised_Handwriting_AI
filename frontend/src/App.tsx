@@ -3,6 +3,7 @@ import './auth.css';
 import * as api from './api';
 import { NotFound, Privacy, Terms } from './Legal';
 import { RegionSpelling, SpellingPanel, SpellingPrefs } from './Spelling';
+import { computeRegionSpans, replaceInSpan, shiftSpans, type Span } from './regionSpans';
 import { EvalPanel } from './Eval';
 import { Auth, Forgot, Reset, Verify } from './Auth';
 import { Documents } from './Documents';
@@ -52,13 +53,28 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   const [allProgress, setAllProgress] = useState<string | null>(null);
   const [rereadingAll, setRereadingAll] = useState(false);
   const [nat, setNat] = useState({ w: 0, h: 0 });
+  const [regionPatches, setRegionPatches] = useState<Record<number, any>>({});
   const imgRef = React.useRef<HTMLImageElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
   const prep = page.prep || {};
-  const regions: any[] = page.regions || [];
+  const baseRegions: any[] = page.regions || [];
+  // Only regions explicitly re-read in this session get local overrides; other
+  // regions are never quietly modified on screen by background activity.
+  const regions: any[] = baseRegions.map((r, i) => (regionPatches[i] ? { ...r, ...regionPatches[i] } : r));
+  const textRef = React.useRef(text);
+  const spansRef = React.useRef<Span[]>(computeRegionSpans(text, baseRegions.map((r) => String(r?.text || ''))));
   useEffect(() => {
-    if (!dirty) setText(page.edited_text || '');
-  }, [page.edited_text]);
+    if (!dirty) {
+      const next = page.edited_text || '';
+      spansRef.current = computeRegionSpans(next, baseRegions.map((r) => String(r?.text || '')));
+      textRef.current = next;
+      setText(next);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page.edited_text, page.id, page.raw_text]);
+  useEffect(() => {
+    setRegionPatches({});
+  }, [page.id, page.raw_text]);
   useEffect(() => {
     setFine(Number(prep.fineDegrees || 0));
     setSelIdx(null);
@@ -66,7 +82,11 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     setNat({ w: 0, h: 0 });
     setRev((r) => r + 1);
   }, [JSON.stringify(prep)]);
-  function markDirty(v: string) { setText(v); setSaved(false); onDirty(page.id, true); }
+  function markDirty(v: string) {
+    spansRef.current = shiftSpans(spansRef.current, textRef.current, v);
+    textRef.current = v;
+    setText(v); setSaved(false); onDirty(page.id, true);
+  }
   async function save() {
     if (saving) return;
     setErr('');
@@ -89,7 +109,10 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     setSaving(true);
     try {
       const p = await api.restorePage(page.id);
-      setText(p.edited_text || '');
+      const restored = p.edited_text || '';
+      spansRef.current = computeRegionSpans(restored, baseRegions.map((r) => String(r?.text || '')));
+      textRef.current = restored;
+      setText(restored);
       setSaved(true);
       setTextRev((r) => r + 1);
       onDirty(page.id, false);
@@ -137,36 +160,40 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     markDirty(text.slice(0, s) + t + text.slice(e));
     requestAnimationFrame(() => { el.focus(); el.selectionStart = el.selectionEnd = s + t.length; });
   }
-  /** Region-aware insert: REPLACES that region's raw text in the transcript
-   * (located by anchored search in reading order), instead of dropping text
-   * at a stale caret. Falls back to the caret when the raw text was edited away. */
-  function insertForRegion(i: number, t: string) {
-    const raw = String(regions[i]?.text || '');
-    const cur = text;
-    let s = -1, e = -1;
-    if (raw) {
-      let from = 0;
-      for (let k = 0; k < i; k++) {
-        const prev = String(regions[k]?.text || '');
-        const at = cur.indexOf(prev, from);
-        if (at < 0) break;
-        from = at + prev.length;
-      }
-      const at = cur.indexOf(raw, from);
-      if (at >= 0) { s = at; e = at + raw.length; }
+  /** Replace EXACTLY region i's slice of the transcript. Spans are tracked
+   * from raw layout and shifted on every edit, so duplicate words or earlier
+   * replacements never cause a random/wrong occurrence to be replaced.
+   * Never falls back to a stale caret — shows a message if truly unlocatable. */
+  function replaceRegionInTranscript(i: number, t: string) {
+    const rep = String(t ?? '').trim();
+    const cur = textRef.current;
+    const isValid = (sp?: Span) => !!sp && sp[0] >= 0 && sp[1] >= sp[0] && sp[1] <= cur.length;
+    let span = spansRef.current[i];
+    if (!isValid(span)) {
+      span = computeRegionSpans(cur, regions.map((r) => String(r?.text || '')))[i];
     }
-    if (s < 0) {
-      const el = areaRef.current;
-      s = el ? (el.selectionStart || 0) : cur.length;
-      e = el ? (el.selectionEnd || s) : s;
+    if (!isValid(span)) {
+      setErr(`Region ${i + 1}'s original text is no longer in the transcript. Nothing was replaced — edit the transcript directly or click Restore raw text.`);
+      return;
     }
-    markDirty(cur.slice(0, s) + t + cur.slice(e));
+    const done = replaceInSpan(cur, span!, rep);
+    if (!done) return;
+    const shifted = shiftSpans(spansRef.current, cur, done.next);
+    shifted[i] = done.span;
+    spansRef.current = shifted;
+    textRef.current = done.next;
+    setText(done.next);
+    setSaved(false);
+    onDirty(page.id, true);
+    setTextRev((r) => r + 1);
+    setErr('');
+    const s = done.span[0], e = done.span[1];
     const el = areaRef.current;
-    requestAnimationFrame(() => { if (el) { el.focus(); el.selectionStart = el.selectionEnd = s + t.length; } });
+    requestAnimationFrame(() => { if (el) { el.focus(); el.selectionStart = s; el.selectionEnd = e; } });
   }
-  /** Sequential LLM re-read of every meaningful region on the page (skips
-   * empty/junk and already-opinionated ones). Slow by design on CPU — the
-   * progress line keeps the user informed; raw text is never touched. */
+  /** Sequential LLM re-read of every meaningful region on the page (only when
+   * the user explicitly clicks it). Updates each region's opinion in place —
+   * no full-page refetch, raw text never touched. */
   async function rereadAllRegions() {
     setRereadingAll(true);
     setErr('');
@@ -176,8 +203,8 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
         if (!t || t.length < 3 || regions[i].llmText) continue;
         setAllProgress(`Re-reading region ${i + 1} of ${regions.length}…`);
         try {
-          await api.regionReread(page.id, i);
-          onPrep();
+          const res = await api.regionReread(page.id, i);
+          if (res?.region) setRegionPatches((prev) => ({ ...prev, [i]: res.region }));
         } catch (e: any) {
           setErr(String(e.message || e));
         }
@@ -412,11 +439,13 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
               <div className="workspace-actions">
                 <button type="button" className="workspace-button workspace-quiet" disabled={rereading}
                   onClick={async () => {
+                    const target = Number(selIdx);
                     setRereading(true);
                     setErr('');
                     try {
-                      await api.regionReread(page.id, Number(selIdx));
-                      onPrep();
+                      const res = await api.regionReread(page.id, target);
+                      // Update ONLY the region the user asked to re-read.
+                      if (res?.region) setRegionPatches((p) => ({ ...p, [target]: res.region }));
                     } catch (e: any) {
                       setErr(String(e.message || e));
                     } finally {
@@ -429,7 +458,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
               <pre className="review-text">{sel.text || '(empty)'}</pre>
               <div className="workspace-actions">
                 <button type="button" className="workspace-button" onClick={() => copyText(sel.text)}>Copy region</button>
-                <button type="button" className="workspace-button" onClick={() => insertForRegion(Number(selIdx), sel.text)}>Replace region in transcript</button>
+                <button type="button" className="workspace-button" onClick={() => replaceRegionInTranscript(Number(selIdx), sel.text)}>Replace this region in transcript</button>
               </div>
               {(sel.htrText || sel.llmText) && (
                 <div className="review-inset">
@@ -438,21 +467,21 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                     <div className="workspace-actions">
                       <pre className="review-text">TrOCR: {String(sel.htrText).trim() || '(empty)'}{sel.htrScore !== undefined && ` (${Number(sel.htrScore).toFixed(2)})`}</pre>
                       <button type="button" className="workspace-button" onClick={() => copyText(sel.htrText)}>Copy</button>
-                      <button type="button" className="workspace-button" onClick={() => insertForRegion(Number(selIdx), sel.htrText)}>Replace in transcript</button>
+                      <button type="button" className="workspace-button" onClick={() => replaceRegionInTranscript(Number(selIdx), sel.htrText)}>Replace this region in transcript</button>
                     </div>
                   )}
                   {sel.llmText && (
                     <div className="workspace-actions">
                       <pre className="review-text">LLM (context): {String(sel.llmText).trim() || '(empty)'}</pre>
                       <button type="button" className="workspace-button" onClick={() => copyText(sel.llmText)}>Copy</button>
-                      <button type="button" className="workspace-button" onClick={() => insertForRegion(Number(selIdx), sel.llmText)}>Replace in transcript</button>
+                      <button type="button" className="workspace-button" onClick={() => replaceRegionInTranscript(Number(selIdx), sel.llmText)}>Replace this region in transcript</button>
                     </div>
                   )}
                 </div>
               )}
               <RegionSpelling key={`${page.id}:${selIdx}`} text={String(sel.text || '')} lang={spellLang} enabled={spellOn}
                 llmText={sel.llmText} htrText={sel.htrText}
-                onCopy={copyText} onInsert={(t) => insertForRegion(Number(selIdx), t)} />
+                onCopy={copyText} onInsert={(t) => replaceRegionInTranscript(Number(selIdx), t)} />
             </div>
           )}
           {selResult && (
@@ -486,7 +515,11 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
             <pre className="review-text">{page.raw_text || '(no text recognized)'}</pre>
           </details>
           <SpellingPanel text={text} textRev={textRev + spellTick} lang={spellLang} enabled={spellOn}
-            onReplace={safeReplace} onSelect={selectRange} />
+            onReplace={safeReplace} onSelect={selectRange}
+            llmSuggestions={regions
+              .map((r, i) => ({ index: i, raw: String(r?.text || ''), llmText: String(r?.llmText || '').trim() }))
+              .filter((x) => x.llmText && x.llmText !== x.raw.trim())}
+            onReplaceRegion={replaceRegionInTranscript} />
         </div>
       </div>
     </section>

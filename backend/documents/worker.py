@@ -152,9 +152,37 @@ def _run_locked(doc_id: str) -> None:
 _llm_pass_semaphore = threading.Semaphore(1)  # one background LLM pass at a time on CPU
 
 
+def store_region_llm(page_pk, idx: int, text: str, source: str = "llm", ocr_rev=None):
+    """Atomically set regions[idx].llmText on the latest stored regions list.
+
+    Row-locked so a manual re-read and another pass can never overwrite each
+    other's regions JSON. Touches ONLY index idx; raw text is never mutated.
+    Returns the updated region dict, or None if the page/index is gone.
+    """
+    from .models import Page
+
+    with transaction.atomic():
+        try:
+            p = Page.objects.select_for_update().get(pk=page_pk)
+        except Page.DoesNotExist:
+            return None
+        if ocr_rev is not None and p.ocr_rev != ocr_rev:
+            return None
+        regions = list(p.regions or [])
+        if idx < 0 or idx >= len(regions):
+            return None
+        regions[idx] = dict(regions[idx])
+        regions[idx]["llmText"] = text
+        regions[idx]["llmSource"] = source or "llm"
+        Page.objects.filter(pk=page_pk).update(regions=regions)
+        return regions[idx]
+
+
 def _spawn_llm_pass(page_pk: str, ocr_rev: int) -> None:
-    """Fire-and-forget background LLM pass for a freshly recognized page."""
-    if os.environ.get("NBAI_AUTO_LLM_PASS", "1").strip() == "0":
+    """Background LLM pass after recognition — OFF by default (opt-in via
+    NBAI_AUTO_LLM_PASS=1) so working on one region never quietly changes or
+    suggests on other regions. Manual re-read and Re-read ALL always work."""
+    if os.environ.get("NBAI_AUTO_LLM_PASS", "0").strip() != "1":
         return
     t = threading.Thread(target=_llm_pass, args=(page_pk, ocr_rev), daemon=True)
     t.start()
@@ -212,15 +240,9 @@ def _llm_pass(page_pk: str, ocr_rev: int) -> None:
                 body = r.json()
                 if not body.get("text"):
                     continue
-                p = Page.objects.get(pk=page_pk)
-                if p.ocr_rev != ocr_rev:
+                updated = store_region_llm(page_pk, idx, body["text"], body.get("source", "llm"), ocr_rev=ocr_rev)
+                if updated is None:
                     return
-                regions = p.regions or []
-                if idx < len(regions) and not regions[idx].get("llmText"):
-                    regions[idx] = dict(regions[idx])
-                    regions[idx]["llmText"] = body["text"]
-                    regions[idx]["llmSource"] = body.get("source", "llm")
-                    Page.objects.filter(pk=page_pk).update(regions=regions)
                 done += 1
         except Page.DoesNotExist:
             return

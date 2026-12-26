@@ -530,12 +530,12 @@ class PageRegionReread(APIView):
                 detail = f"re-read failed ({r.status_code})"
             return Response({"detail": detail}, status=502)
         body = r.json()
-        regions[idx] = dict(regions[idx])
-        regions[idx]["llmText"] = body.get("text", "")
-        regions[idx]["llmSource"] = body.get("source", "llm")
-        page.regions = regions
-        page.save(update_fields=["regions"])
-        return Response({"index": idx, "region": regions[idx]})
+        from .worker import store_region_llm
+
+        updated = store_region_llm(page.pk, idx, body.get("text", ""), body.get("source", "llm"))
+        if updated is None:
+            return Response({"detail": "page or region no longer exists"}, status=409)
+        return Response({"index": idx, "region": updated})
 
 
 class PageRecognize(generics.CreateAPIView):

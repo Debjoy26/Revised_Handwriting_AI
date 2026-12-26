@@ -89,6 +89,58 @@ class RegionRereadTest(TestCase):
         r = self.client.post(f"/api/pages/{self.page.id}/regions/0/reread/")
         self.assertEqual(r.status_code, 404)
 
+    def test_reread_only_changes_requested_region(self):
+        self.page.regions = [
+            {"polygon": [[0, 0], [50, 0], [50, 20], [0, 20]], "text": "the first line"},
+            {"polygon": [[0, 30], [50, 30], [50, 50], [0, 50]], "text": "the second line"},
+            {"polygon": [[0, 60], [50, 60], [50, 80], [0, 80]], "text": "the third line", "llmText": "keep me"},
+        ]
+        self.page.save(update_fields=["regions"])
+        with patch("requests.post", return_value=FakeResp(200, {"text": "the SECOND line", "source": "llm"})) as post:
+            r = self.client.post(f"/api/pages/{self.page.id}/regions/1/reread/")
+        self.assertEqual(r.status_code, 200, r.content[:400])
+        # Only the requested region was cropped/sent (before/after context is neighbors).
+        _, kw = post.call_args
+        self.assertEqual(kw["data"]["before"], "the first line")
+        self.assertEqual(kw["data"]["after"], "the third line")
+        self.page.refresh_from_db()
+        regs = self.page.regions
+        self.assertNotIn("llmText", regs[0])  # untouched region 0 got no opinion
+        self.assertEqual(regs[1]["llmText"], "the SECOND line")
+        self.assertEqual(regs[2]["llmText"], "keep me")
+
+    def test_store_region_llm_never_clobbers_other_regions(self):
+        from documents.worker import store_region_llm
+
+        self.page.regions = [
+            {"polygon": [[0, 0], [10, 0], [10, 10], [0, 10]], "text": "a"},
+            {"polygon": [[0, 20], [10, 20], [10, 30], [0, 30]], "text": "b"},
+        ]
+        self.page.save(update_fields=["regions"])
+        # Simulate another writer updating region 0 after we read the page.
+        store_region_llm(self.page.id, 0, "opinion zero", "llm")
+        out = store_region_llm(self.page.id, 1, "opinion one", "llm")
+        self.assertEqual(out["llmText"], "opinion one")
+        self.page.refresh_from_db()
+        self.assertEqual(self.page.regions[0]["llmText"], "opinion zero")
+        self.assertEqual(self.page.regions[0]["text"], "a")
+        self.assertEqual(self.page.regions[1]["llmText"], "opinion one")
+        self.assertIsNone(store_region_llm(self.page.id, 5, "x", "llm"))
+
+    def test_auto_llm_pass_off_by_default(self):
+        import os
+        from documents import worker
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NBAI_AUTO_LLM_PASS", None)
+            with patch("documents.worker.threading.Thread") as th:
+                worker._spawn_llm_pass(self.page.id, 0)
+                th.assert_not_called()
+            os.environ["NBAI_AUTO_LLM_PASS"] = "1"
+            with patch("documents.worker.threading.Thread") as th:
+                worker._spawn_llm_pass(self.page.id, 0)
+                th.assert_called_once()
+
 
 class UploadTest(TestCase):
     def setUp(self):
