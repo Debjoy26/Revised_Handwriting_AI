@@ -113,11 +113,20 @@ class RegionRereadTest(TestCase):
         from documents.worker import store_region_llm
 
         self.page.regions = [
-            {"polygon": [[0, 0], [10, 0], [10, 10], [0, 10]], "text": "a"},
+            {"polygon": [[0, 0], [10, 0], [10, 10], [0, 10]], "text": "a", "llmText": "manual opinion"},
             {"polygon": [[0, 20], [10, 20], [10, 30], [0, 30]], "text": "b"},
         ]
         self.page.save(update_fields=["regions"])
-        # Simulate another writer updating region 0 after we read the page.
+        # Background pass (only_if_missing=True) must NOT overwrite manual opinion.
+        store_region_llm(self.page.id, 0, "bg opinion", "llm", only_if_missing=True)
+        self.page.refresh_from_db()
+        self.assertEqual(self.page.regions[0]["llmText"], "manual opinion")
+        # Background fills missing region 1 without touching region 0.
+        store_region_llm(self.page.id, 1, "bg region one", "llm", only_if_missing=True)
+        self.page.refresh_from_db()
+        self.assertEqual(self.page.regions[0]["llmText"], "manual opinion")
+        self.assertEqual(self.page.regions[1]["llmText"], "bg region one")
+        # Simulate another writer updating region 0 after we read the page (manual overwrite).
         store_region_llm(self.page.id, 0, "opinion zero", "llm")
         out = store_region_llm(self.page.id, 1, "opinion one", "llm")
         self.assertEqual(out["llmText"], "opinion one")
@@ -127,7 +136,7 @@ class RegionRereadTest(TestCase):
         self.assertEqual(self.page.regions[1]["llmText"], "opinion one")
         self.assertIsNone(store_region_llm(self.page.id, 5, "x", "llm"))
 
-    def test_auto_llm_pass_off_by_default(self):
+    def test_auto_llm_pass_on_by_default(self):
         import os
         from documents import worker
 
@@ -135,11 +144,11 @@ class RegionRereadTest(TestCase):
             os.environ.pop("NBAI_AUTO_LLM_PASS", None)
             with patch("documents.worker.threading.Thread") as th:
                 worker._spawn_llm_pass(self.page.id, 0)
-                th.assert_not_called()
-            os.environ["NBAI_AUTO_LLM_PASS"] = "1"
+                th.assert_called_once()
+            os.environ["NBAI_AUTO_LLM_PASS"] = "0"
             with patch("documents.worker.threading.Thread") as th:
                 worker._spawn_llm_pass(self.page.id, 0)
-                th.assert_called_once()
+                th.assert_not_called()
 
 
 class UploadTest(TestCase):

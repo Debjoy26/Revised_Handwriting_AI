@@ -150,14 +150,16 @@ def _run_locked(doc_id: str) -> None:
 
 
 _llm_pass_semaphore = threading.Semaphore(1)  # one background LLM pass at a time on CPU
+_manual_reread_busy = threading.Event()       # manual re-read in flight -> background yields
 
 
-def store_region_llm(page_pk, idx: int, text: str, source: str = "llm", ocr_rev=None):
+def store_region_llm(page_pk, idx: int, text: str, source: str = "llm", ocr_rev=None, only_if_missing: bool = False):
     """Atomically set regions[idx].llmText on the latest stored regions list.
 
-    Row-locked so a manual re-read and another pass can never overwrite each
-    other's regions JSON. Touches ONLY index idx; raw text is never mutated.
-    Returns the updated region dict, or None if the page/index is gone.
+    Row-locked so a manual re-read and the background pass can never overwrite
+    each other's regions JSON. Touches ONLY index idx; raw text is never mutated.
+    only_if_missing=True (background pass) never overwrites an existing opinion.
+    Returns the region dict, or None if the page/index/ocr_rev is gone.
     """
     from .models import Page
 
@@ -171,6 +173,8 @@ def store_region_llm(page_pk, idx: int, text: str, source: str = "llm", ocr_rev=
         regions = list(p.regions or [])
         if idx < 0 or idx >= len(regions):
             return None
+        if only_if_missing and regions[idx].get("llmText"):
+            return dict(regions[idx])
         regions[idx] = dict(regions[idx])
         regions[idx]["llmText"] = text
         regions[idx]["llmSource"] = source or "llm"
@@ -179,10 +183,10 @@ def store_region_llm(page_pk, idx: int, text: str, source: str = "llm", ocr_rev=
 
 
 def _spawn_llm_pass(page_pk: str, ocr_rev: int) -> None:
-    """Background LLM pass after recognition — OFF by default (opt-in via
-    NBAI_AUTO_LLM_PASS=1) so working on one region never quietly changes or
-    suggests on other regions. Manual re-read and Re-read ALL always work."""
-    if os.environ.get("NBAI_AUTO_LLM_PASS", "0").strip() != "1":
+    """Fire-and-forget background LLM pass for a freshly recognized page (ON by
+    default; NBAI_AUTO_LLM_PASS=0 disables). Only fills missing opinions and
+    yields to manual re-reads, so it never clobbers the region being worked on."""
+    if os.environ.get("NBAI_AUTO_LLM_PASS", "1").strip() == "0":
         return
     t = threading.Thread(target=_llm_pass, args=(page_pk, ocr_rev), daemon=True)
     t.start()
@@ -196,13 +200,18 @@ def _llm_pass(page_pk: str, ocr_rev: int) -> None:
 
     from django.db import close_old_connections
 
-    max_lines = max(1, int(os.environ.get("NBAI_LLM_MAX_LINES", "") or 8))
+    max_cap = os.environ.get("NBAI_LLM_MAX_LINES", "").strip()
+    # Default: cover ALL meaningful regions on the page (not just 8 lines).
+    max_lines = max(1, int(max_cap)) if max_cap.isdigit() else 500
     skip_re = re.compile(r"\S{3,}")
     with _llm_pass_semaphore:
         try:
             close_old_connections()
             done = 0
-            for idx in range(48):
+            for idx in range(2000):
+                # Yield immediately while the user manually re-reads a region.
+                while _manual_reread_busy.is_set():
+                    time.sleep(0.5)
                 p = Page.objects.get(pk=page_pk)
                 if p.ocr_rev != ocr_rev or p.status != "recognized":
                     return  # page changed meanwhile; opinions are stale by definition
@@ -240,7 +249,8 @@ def _llm_pass(page_pk: str, ocr_rev: int) -> None:
                 body = r.json()
                 if not body.get("text"):
                     continue
-                updated = store_region_llm(page_pk, idx, body["text"], body.get("source", "llm"), ocr_rev=ocr_rev)
+                updated = store_region_llm(page_pk, idx, body["text"], body.get("source", "llm"),
+                                           ocr_rev=ocr_rev, only_if_missing=True)
                 if updated is None:
                     return
                 done += 1

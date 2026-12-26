@@ -511,12 +511,18 @@ class PageRegionReread(APIView):
         before = regions[idx - 1].get("text", "") if idx > 0 else ""
         after = regions[idx + 1].get("text", "") if idx + 1 < len(regions) else ""
         try:
-            r = requests.post(
-                settings.OCR_SERVICE_URL.rstrip("/") + "/ocr-reread",
-                files={"image": ("region.png", crop, "image/png")},
-                data={"before": before, "after": after},
-                timeout=300,
-            )
+            from .worker import _manual_reread_busy
+
+            _manual_reread_busy.set()  # background pass pauses for this manual re-read
+            try:
+                r = requests.post(
+                    settings.OCR_SERVICE_URL.rstrip("/") + "/ocr-reread",
+                    files={"image": ("region.png", crop, "image/png")},
+                    data={"before": before, "after": after},
+                    timeout=300,
+                )
+            finally:
+                _manual_reread_busy.clear()
         except requests.RequestException:
             return Response({"detail": "re-read service unavailable"}, status=503)
         if r.status_code == 503:
