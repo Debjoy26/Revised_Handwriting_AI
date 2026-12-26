@@ -1,17 +1,28 @@
 #!/bin/sh
-# Near-continuous backup: safe SQLite snapshot + incremental uploads mirror + config.
-# Run on demand or via cron (every ~5 min). Mirrors to /var/backups/nbai/mirror.
-# (Deployed on the VPS as /opt/nbai/infra/backup.sh; cron: */5 * * * * root ...)
+# Near-continuous backup (Postgres pg_dump and/or SQLite snapshot) + uploads mirror.
+# Cron-compatible (e.g. */5 * * * * root /opt/nbai/infra/backup.sh).
 set -eu
-DATA=/var/www/handwriting/data
+DATA=${NBAI_BACKUP_DATA_DIR:-/var/www/handwriting/data}
 MIR=/var/backups/nbai/mirror
-C=infra-backend-1
+PGSQL_OUT="$MIR/postgres.sql.gz"
 
 mkdir -p "$MIR/media"
 
-# 1) consistent DB snapshot via the running container (no torn copy). NOTE: -i feeds stdin.
-if docker ps -qf "name=^$C$" | grep -q . && [ -f "$DATA/db.sqlite3" ]; then
-  docker exec -i "$C" python - <<'PY'
+# 1a) Postgres logical backup (when a Phase-1 db container is running).
+PG_CID="$(docker ps -q --filter "name=db" --filter "ancestor=postgres:16-alpine" | head -n1 || true)"
+if [ -z "$PG_CID" ]; then
+  PG_CID="$(docker ps --format '{{.ID}} {{.Names}}' | awk '/-db-1$/{print $1; exit}')"
+fi
+if [ -n "$PG_CID" ]; then
+  docker exec "$PG_CID" sh -c 'pg_dump -U "${POSTGRES_USER:-nbai}" -d "${POSTGRES_DB:-nbai}" --clean --if-exists' | gzip > "$PGSQL_OUT.tmp" \
+    && mv -f "$PGSQL_OUT.tmp" "$PGSQL_OUT"
+fi
+
+# 1b) Legacy SQLite snapshot (kept for pre-Phase-1 DBs / rollback archives).
+if [ -f "$DATA/db.sqlite3" ]; then
+  BCID="$(docker ps --format '{{.ID}} {{.Names}}' | awk '/-backend-1$/{print $1; exit}')"
+  if [ -n "$BCID" ]; then
+    if docker exec -i "$BCID" python - <<'PY' 2>/dev/null
 import sqlite3
 s = sqlite3.connect('/data/db.sqlite3')
 d = sqlite3.connect('/data/.snap.sqlite3')
@@ -19,15 +30,20 @@ with d:
     s.backup(d)
 d.close(); s.close()
 PY
-  mv -f "$DATA/.snap.sqlite3" "$MIR/db.sqlite3"
-elif [ -f "$DATA/db.sqlite3" ]; then
-  cp -f "$DATA/db.sqlite3" "$MIR/db.sqlite3"   # fallback if container is down
+    then
+      docker cp "$BCID:/data/.snap.sqlite3" "$MIR/db.sqlite3.tmp" >/dev/null 2>&1 \
+        && mv -f "$MIR/db.sqlite3.tmp" "$MIR/db.sqlite3" || true
+      docker exec "$BCID" rm -f /data/.snap.sqlite3 >/dev/null 2>&1 || true
+    fi
+  else
+    cp -f "$DATA/db.sqlite3" "$MIR/db.sqlite3"
+  fi
 fi
 
-# 2) mirror uploads incrementally (only new/changed files)
-[ -d "$DATA/media" ] && rsync -a --delete "$DATA/media/" "$MIR/media/"
+# 2) mirror uploads incrementally
+[ -d "$DATA/media" ] && rsync -a "$DATA/media/" "$MIR/media/"
 
-# 3) keep config (contains the Resend key -> lock perms)
+# 3) keep config (secrets -> lock perms)
 [ -f /opt/nbai/.env ] && { cp -f /opt/nbai/.env "$MIR/env"; chmod 600 "$MIR/env"; }
 
 echo "backup @ $(date -u)"

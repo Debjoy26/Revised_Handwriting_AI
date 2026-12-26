@@ -1,67 +1,204 @@
+# Phase 1 multi-user stack on a single Hostinger VPS (self-hosted CPU only).
+#
+# Tiers:
+#   db          Postgres 16 (one shared DB for web + all workers)
+#   migrate     one-shot `manage.py migrate` before web/workers start
+#   backend     stateless web API (gunicorn workers x threads; ZERO inline OCR/LLM)
+#   worker-fg   foreground workers (lanes ocr,rec) — page OCR + manual rect actions
+#   worker-llm  LLM lane workers (manual priority 10 beats background auto 0)
+#   ocr-service stateless inference replicas (sync `def` endpoints; engine lock per
+#               container; Docker DNS round-robins http://ocr-service:8001)
+#   ollama      optional LLM server (profile "llm", CPU caps)
+#
+# Scale compute in .env WITHOUT editing YAML:
+#   NBAI_FG_REPLICAS, NBAI_FG_WORKER_CONCURRENCY, NBAI_OCR_REPLICAS, NBAI_ORT_THREADS
+#   NBAI_LLM_REPLICAS, NBAI_LLM_WORKER_CONCURRENCY, NBAI_OLLAMA_NUM_PARALLEL
+#
+# Rollback: see docs/ROLLBACK.md and infra/rollback.sh (anchor tag pre-phase1-stable).
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-nbai}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (hex) in .env}@db:5432/${POSTGRES_DB:-nbai}
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+  DJANGO_DEBUG: "0"
+  DJANGO_ALLOWED_HOSTS: ${API_DOMAIN}
+  FRONTEND_URL: ${FRONTEND_URL}
+  CSRF_TRUSTED_ORIGINS: ${FRONTEND_URL}
+  CORS_ALLOWED_ORIGINS: ${FRONTEND_URL}
+  DJANGO_EMAIL_BACKEND: ${DJANGO_EMAIL_BACKEND:-django.core.mail.backends.console.EmailBackend}
+  EMAIL_HOST: ${EMAIL_HOST:-}
+  EMAIL_PORT: ${EMAIL_PORT:-587}
+  EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+  EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+  EMAIL_USE_TLS: ${EMAIL_USE_TLS:-1}
+  DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-Handwriting AI <noreply@example.com>}
+  NBAI_MEDIA_ROOT: ${NBAI_MEDIA_ROOT:-/data/media}
+  NBAI_STATIC_ROOT: ${NBAI_STATIC_ROOT:-/data/static}
+  NBAI_SPELLING_QUOTA: ${NBAI_SPELLING_QUOTA:-60/min}
+  OCR_SERVICE_URL: http://ocr-service:8001
+
+x-data-volume: &data-volume
+  - "${NBAI_DATA_BIND:-webdata}:/data"
+
 services:
-  # VPS-only: API + OCR. Frontend ships separately to Hostinger cloud.
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nbai}
+      POSTGRES_USER: ${POSTGRES_USER:-nbai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (hex) in .env}
+    volumes:
+      - "${NBAI_PGDATA_BIND:-pgdata}:/var/lib/postgresql/data"
+    # Loopback-only publish for backups/debugging from host (never public).
+    ports:
+      - "${NBAI_PG_BIND:-127.0.0.1:5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: ${DB_MEM_LIMIT:-1g}
+
+  migrate:
+    build: ../backend
+    restart: "no"
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    environment: *app-env
+    volumes: *data-volume
+    depends_on:
+      db:
+        condition: service_healthy
+
   backend:
     build: ../backend
-    environment:
-      - OCR_SERVICE_URL=http://ocr-service:8001
-      - NBAI_SPELLING_QUOTA=${NBAI_SPELLING_QUOTA:-60/min}
-      - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY}
-      - DJANGO_DEBUG=0
-      - DJANGO_ALLOWED_HOSTS=${API_DOMAIN}
-      - FRONTEND_URL=${FRONTEND_URL}
-      - CSRF_TRUSTED_ORIGINS=${FRONTEND_URL}
-      - CORS_ALLOWED_ORIGINS=${FRONTEND_URL}
-      - DJANGO_EMAIL_BACKEND=${DJANGO_EMAIL_BACKEND:-django.core.mail.backends.console.EmailBackend}
-      - EMAIL_HOST=${EMAIL_HOST:-}
-      - EMAIL_PORT=${EMAIL_PORT:-587}
-      - EMAIL_HOST_USER=${EMAIL_HOST_USER:-}
-      - EMAIL_HOST_PASSWORD=${EMAIL_HOST_PASSWORD:-}
-      - EMAIL_USE_TLS=${EMAIL_USE_TLS:-1}
-      - DEFAULT_FROM_EMAIL=${DEFAULT_FROM_EMAIL:-Handwriting AI <noreply@example.com>}
-      - DATABASE_URL=${DATABASE_URL:-}
-      - NBAI_MEDIA_ROOT=${NBAI_MEDIA_ROOT:-}
-      - NBAI_STATIC_ROOT=${NBAI_STATIC_ROOT:-}
-    volumes:
-      - ../models:/models:ro
-      # Data root is env-driven: unset -> named volume `webdata` (fresh hosts);
-      # shared/persistent hosts set NBAI_DATA_BIND=/var/www/handwriting/data.
-      - "${NBAI_DATA_BIND:-webdata}:/data"
+    restart: unless-stopped
+    command:
+      - gunicorn
+      - config.wsgi:application
+      - -w
+      - "${NBAI_WEB_WORKERS:-3}"
+      - --threads
+      - "${NBAI_WEB_THREADS:-4}"
+      - -b
+      - 0.0.0.0:8000
+      - -t
+      - "${NBAI_WEB_TIMEOUT:-120}"
+    environment: *app-env
+    volumes: *data-volume
     depends_on:
-      - ocr-service
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
-      # Host-port publish is env-driven so hosts where 8000 is taken (e.g. a
-      # shared VPS) remap in .env: NBAI_BACKEND_PUBLISH=127.0.0.1:8055.
-      # Bound to 127.0.0.1 so the API is never directly public.
+      # Bound to 127.0.0.1 so the API is never directly public (nginx proxies).
       - "${NBAI_BACKEND_PUBLISH:-127.0.0.1:8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/csrf/',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: ${BACKEND_MEM_LIMIT:-1g}
+
+  worker-fg:
+    build: ../backend
+    restart: unless-stopped
+    stop_grace_period: 120s
+    command: ["python", "manage.py", "runworker", "--lanes", "ocr,rec", "--concurrency", "${NBAI_FG_WORKER_CONCURRENCY:-2}"]
+    environment:
+      <<: *app-env
+      NBAI_AUTO_LLM_PASS: ${NBAI_AUTO_LLM_PASS:-1}
+      NBAI_OCR_QUOTA: ${NBAI_OCR_QUOTA:-30/min}
+    volumes: *data-volume
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      ocr-service:
+        condition: service_started
+    deploy:
+      replicas: ${NBAI_FG_REPLICAS:-2}
+      resources:
+        limits:
+          memory: ${WORKER_MEM_LIMIT:-1g}
+
+  worker-llm:
+    build: ../backend
+    restart: unless-stopped
+    stop_grace_period: 120s
+    command: ["python", "manage.py", "runworker", "--lanes", "llm", "--concurrency", "${NBAI_LLM_WORKER_CONCURRENCY:-2}"]
+    environment:
+      <<: *app-env
+      NBAI_AUTO_LLM_PASS: ${NBAI_AUTO_LLM_PASS:-1}
+      NBAI_LLM_MAX_LINES: ${NBAI_LLM_MAX_LINES:-}
+    volumes: *data-volume
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      replicas: ${NBAI_LLM_REPLICAS:-1}
+      resources:
+        limits:
+          memory: ${LLM_WORKER_MEM_LIMIT:-512m}
+
   ocr-service:
     build: ../ocr-service
+    restart: unless-stopped
     environment:
-      - MODELS_DIR=/models/medium
-      - NBAI_ORT_THREADS=${NBAI_ORT_THREADS:-}
-      # L5 re-read lane (off unless NBAI_HTR=1)
-      - NBAI_HTR=${NBAI_HTR:-}
-      - NBAI_HTR_MAX_LINES=${NBAI_HTR_MAX_LINES:-}
-      # L6 LLM fallback lane (off unless NBAI_LLM_URL is set)
-      - NBAI_LLM_URL=${NBAI_LLM_URL:-}
-      - NBAI_LLM_MODEL=${NBAI_LLM_MODEL:-}
-      - NBAI_LLM_MAX_LINES=${NBAI_LLM_MAX_LINES:-}
-      - NBAI_LLM_TIMEOUT_S=${NBAI_LLM_TIMEOUT_S:-}
+      MODELS_DIR: /models/medium
+      NBAI_ORT_THREADS: ${NBAI_ORT_THREADS:-4}
+      NBAI_HTR: ${NBAI_HTR:-}
+      NBAI_HTR_MAX_LINES: ${NBAI_HTR_MAX_LINES:-}
+      NBAI_LLM_URL: ${NBAI_LLM_URL:-}
+      NBAI_LLM_MODEL: ${NBAI_LLM_MODEL:-}
+      NBAI_LLM_MAX_LINES: ${NBAI_LLM_MAX_LINES:-}
+      NBAI_LLM_TIMEOUT_S: ${NBAI_LLM_TIMEOUT_S:-}
     volumes:
       - ../models:/models:ro
-  # OPTIONAL L6 lane (WEB_PLAN §2b): starts only with COMPOSE_PROFILES=llm.
-  # Loopback publish is for manual pulls/inspection only; ocr-service reaches
-  # it over the compose network at http://ollama:11434.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8001/health',timeout=10)"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 60s
+    deploy:
+      replicas: ${NBAI_OCR_REPLICAS:-2}
+      resources:
+        limits:
+          memory: ${OCR_MEM_LIMIT:-2g}
+
+  # OPTIONAL L6 lane: starts with COMPOSE_PROFILES=llm (or --profile llm).
   ollama:
     image: ollama/ollama:latest
     profiles: ["llm"]
     restart: unless-stopped
     environment:
-      # Keep the model resident between re-reads (avoid repeated cold loads).
-      - OLLAMA_KEEP_ALIVE=30m
+      OLLAMA_KEEP_ALIVE: 30m
+      # CPU self-hosted caps: bounded parallel slots and single resident model
+      # prevent Ollama from multiplying model RAM under concurrent users.
+      OLLAMA_NUM_PARALLEL: ${NBAI_OLLAMA_NUM_PARALLEL:-2}
+      OLLAMA_MAX_LOADED_MODELS: ${NBAI_OLLAMA_MAX_LOADED_MODELS:-1}
+      OLLAMA_MAX_QUEUE: ${NBAI_OLLAMA_MAX_QUEUE:-512}
     volumes:
       - ollama:/root/.ollama
     ports:
       - "127.0.0.1:11434:11434"
+    deploy:
+      resources:
+        limits:
+          memory: ${OLLAMA_MEM_LIMIT:-5g}
+
 volumes:
   webdata: {}
+  pgdata: {}
   ollama: {}

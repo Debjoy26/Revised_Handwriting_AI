@@ -806,9 +806,10 @@ class JobQueueFairnessTest(TestCase):
 
         job_label = Job._meta.label_lower
         turn_label = LaneTurn._meta.label_lower
+        import os
         self._q(self.alice)
-        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
-            path = tf.name
+        tmpdir = os.path.abspath(tempfile.mkdtemp())
+        path = os.path.join(tmpdir, "rollback_export.json")
         try:
             call_command(
                 "dumpdata", "--exclude", job_label, "--exclude", turn_label,
@@ -817,11 +818,13 @@ class JobQueueFairnessTest(TestCase):
             )
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            models_present = {row["model"] for row in data}
+            self.assertIn("documents.page", models_present)
+            self.assertNotIn(job_label, models_present)
+            self.assertNotIn(turn_label, models_present)
+            # Prove the rollback fixture actually loaddata's cleanly (FK-safe).
+            call_command("loaddata", path, verbosity=0)
         finally:
-            import os
-            os.unlink(path)
-        models_present = {row["model"] for row in data}
-        self.assertIn("documents.page", models_present)
-        self.assertNotIn(job_label, models_present)
-        self.assertNotIn(turn_label, models_present)
+            import shutil
+            shutil.rmtree(tmpdir, ignore_errors=True)
 

@@ -138,5 +138,10 @@ if _db:
             "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
             "transaction_mode": "IMMEDIATE",
         }
+    else:
+        # Postgres: reuse connections briefly across web threads and verify
+        # liveness on checkout so idle/dropped TCP links never raise 500s.
+        DATABASES["default"]["CONN_MAX_AGE"] = int(os.environ.get("NBAI_DB_CONN_MAX_AGE", "60") or 60)
+        DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 MEDIA_ROOT = Path(os.environ.get("NBAI_MEDIA_ROOT", str(BASE_DIR / "media")))
 STATIC_ROOT = Path(os.environ.get("NBAI_STATIC_ROOT", str(BASE_DIR / "static")))
