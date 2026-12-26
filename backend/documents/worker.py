@@ -18,11 +18,14 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import requests
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.db import close_old_connections, transaction
 from django.utils import timezone
 
+from config.observability import TRACE_ID, ensure_trace_id, get_trace_id, set_trace_id
+from .circuit import CircuitOpenError, check as circuit_check, record_failure, record_success
 from .jobs import (
-    LeaseKeeper, claim_next_job, complete_job, enqueue_job, fail_job, requeue_stale,
+    LeaseKeeper, claim_next_job, complete_job, defer_job, enqueue_job, fail_job, requeue_stale,
 )
 from .models import Document, Job, Page
 from .working_image import crop_polygon, render
@@ -38,29 +41,52 @@ class NonRetryableJobError(Exception):
 # Enqueueing (called from HTTP views — fast, no threads spawned, no compute here)
 # ---------------------------------------------------------------------------
 
+def _trace() -> str:
+    return get_trace_id() or ensure_trace_id()
+
+
 def enqueue_document(doc_id) -> list:
     """Enqueue page-OCR jobs for pages of a document whose prep needs OCR.
 
-    Never spawns OS threads: jobs are claimed fairly by worker processes.
-    Returns the Job objects (existing or newly created).
+    Bulk dedupe query + bulk_create: 2-3 SQL queries regardless of page count
+    (no N+1 query storm when enqueueing a 50-page PDF). Never spawns OS threads.
     """
     try:
         doc = Document.objects.get(pk=doc_id)
     except Document.DoesNotExist:
         return []
-    jobs = []
-    for p in doc.pages.order_by("page_no"):
-        if p.ocr_rev == p.prep_rev and p.status in ("recognized", "no_text"):
-            continue
-        job, _created = enqueue_job(
-            kind="ocr_page", lane="ocr", owner=doc.owner, page=p, document=doc,
-            priority=0, rev=p.prep_rev, payload={}, dedupe=True,
+    pages = list(doc.pages.order_by("page_no"))
+    needing = [p for p in pages if not (p.ocr_rev == p.prep_rev and p.status in ("recognized", "no_text"))]
+    if not needing:
+        _reconcile_document(doc.pk)
+        return []
+
+    prep_by_id = {p.pk: p.prep_rev for p in needing}
+    active = list(
+        Job.objects.filter(
+            document_id=doc.pk, kind="ocr_page", status__in=("queued", "running")
         )
-        jobs.append(job)
-    if jobs:
+    )
+    by_page = {}
+    for j in active:
+        if prep_by_id.get(j.page_id) == j.rev and j.page_id is not None:
+            by_page.setdefault(j.page_id, j)
+    to_create = []
+    tid = _trace()
+    for p in needing:
+        cur = by_page.get(p.pk)
+        if cur is None or cur.rev != p.prep_rev:
+            obj = Job(
+                owner=doc.owner, page=p, document=doc, lane="ocr", kind="ocr_page",
+                priority=0, rev=p.prep_rev, payload={"_trace_id": tid}, status="queued",
+            )
+            to_create.append(obj)
+            by_page[p.pk] = obj
+    if to_create:
+        Job.objects.bulk_create(to_create)
         Document.objects.filter(pk=doc.pk).update(status="processing", error="")
     _reconcile_document(doc.pk)
-    return jobs
+    return [by_page[p.pk] for p in needing]
 
 
 def sweep_unscheduled_pages(limit: int = 50) -> int:
@@ -104,19 +130,33 @@ def enqueue_auto_llm_jobs(page: Page) -> list:
     skip_re = re.compile(r"\S{3,}")
     max_cap = os.environ.get("NBAI_LLM_MAX_LINES", "").strip()
     max_lines = max(1, int(max_cap)) if max_cap.isdigit() else 500
+    wanted = []
     for idx, reg in enumerate(page.regions or []):
-        if len(jobs) >= max_lines:
+        if len(wanted) >= max_lines:
             break
         if reg.get("llmText"):
             continue
-        if not skip_re.search(str(reg.get("text", "") or "")):
-            continue
-        job, _ = enqueue_job(
-            kind="region_reread", lane="llm", owner=page.document.owner, page=page, document=page.document,
-            priority=0, rev=page.ocr_rev, payload={"idx": idx, "auto": True}, dedupe=True,
+        if skip_re.search(str(reg.get("text", "") or "")):
+            wanted.append(idx)
+    if not wanted:
+        return []
+    # One query for existing active jobs on this page instead of N dedupe SELECTs.
+    active_idxs = {
+        (j.payload or {}).get("idx")
+        for j in Job.objects.filter(page_id=page.pk, kind="region_reread", status__in=("queued", "running"))
+    }
+    tid = _trace()
+    new_jobs = [
+        Job(
+            owner=page.document.owner, page=page, document=page.document,
+            lane="llm", kind="region_reread", priority=0, rev=page.ocr_rev,
+            payload={"idx": idx, "auto": True, "_trace_id": tid}, status="queued",
         )
-        jobs.append(job)
-    return jobs
+        for idx in wanted if idx not in active_idxs
+    ]
+    if new_jobs:
+        Job.objects.bulk_create(new_jobs)
+    return new_jobs
 
 
 # ---------------------------------------------------------------------------
@@ -220,20 +260,25 @@ def _ocr_page(page) -> tuple:
         data, _, _ = render(original, page.prep or {})
     except ValueError:
         data = original  # fall back to the stored bytes; service still validates
+    circuit_check("ocr_http")  # raises CircuitOpenError when open -> job deferred
     try:
         r = requests.post(
             settings.OCR_SERVICE_URL.rstrip("/") + "/ocr",
             files={"image": ("page.png", data, "image/png")},
+            headers={"X-Request-ID": _trace()},
             timeout=600,  # busy pages on a slow CPU can legitimately take minutes
         )
     except requests.RequestException as e:
+        record_failure("ocr_http")
         raise RuntimeError(f"ocr transport error: {e}") from e
     if r.status_code in (413, 400, 415, 422):
         return "failed", "", []
     if r.status_code >= 500 or r.status_code == 429:
+        record_failure("ocr_http")
         raise RuntimeError(f"ocr service transient status {r.status_code}")
     if r.status_code >= 400:
         return "failed", "", []
+    record_success("ocr_http")
     try:
         body = r.json()
     except ValueError as e:
@@ -329,22 +374,34 @@ def run_region_reread(page_id, idx: int, auto: bool = False, ocr_rev: int | None
 
     before = regions[idx - 1].get("text", "") if idx > 0 else ""
     after = regions[idx + 1].get("text", "") if idx + 1 < len(regions) else ""
+    circuit_check("ocr_reread")
     try:
         r = requests.post(
             settings.OCR_SERVICE_URL.rstrip("/") + "/ocr-reread",
             files={"image": ("region.png", crop, "image/png")},
             data={"before": before, "after": after},
+            headers={"X-Request-ID": _trace()},
             timeout=300,
         )
     except requests.RequestException as e:
+        record_failure("ocr_reread")
         raise RuntimeError(f"re-read service unavailable: {e}")
 
     if r.status_code == 503:
+        detail_txt = ""
+        try:
+            detail_txt = str(r.json().get("detail", ""))
+        except ValueError:
+            pass
+        if "circuit" in detail_txt.lower():
+            raise CircuitOpenError("ocr_reread", 30)
         raise NonRetryableJobError("no re-read lane enabled on the OCR service")
     if r.status_code == 400:
         raise NonRetryableJobError(f"re-read rejected ({r.status_code})")
     if r.status_code >= 500:
+        record_failure("ocr_reread")
         raise RuntimeError(f"re-read failed ({r.status_code})")
+    record_success("ocr_reread")
     try:
         body = r.json()
     except ValueError:
@@ -392,13 +449,22 @@ def run_region_add(page_id, rect, kind: str = "line", caret=None) -> dict:
     base_url = settings.OCR_SERVICE_URL.rstrip("/")
 
     def post_ocr(endpoint: str, timeout: int):
-        r = requests.post(
-            base_url + endpoint,
-            files={"image": ("rect.png", crop_bytes, "image/png")},
-            timeout=timeout,
-        )
+        circuit_check("ocr_http")
+        try:
+            r = requests.post(
+                base_url + endpoint,
+                files={"image": ("rect.png", crop_bytes, "image/png")},
+                headers={"X-Request-ID": _trace()},
+                timeout=timeout,
+            )
+        except requests.RequestException as e:
+            record_failure("ocr_http")
+            raise RuntimeError(f"ocr service transport error: {e}") from e
         if r.status_code >= 500 or r.status_code == 429:
+            record_failure("ocr_http")
             raise RuntimeError(f"ocr service busy/unavailable ({r.status_code})")
+        if r.status_code >= 200 and r.status_code < 300:
+            record_success("ocr_http")
         r.raise_for_status()
         return r.json()
 
@@ -507,19 +573,24 @@ def run_recognize_rect(page_id, rect, kind: str = "selection") -> dict:
         raise NonRetryableJobError("page not found")
     crop_bytes, _ = _render_and_crop_rect(page, rect)
     endpoint = "/ocr-line" if kind == "line" else "/ocr"
+    circuit_check("ocr_http")
     try:
         r = requests.post(
             settings.OCR_SERVICE_URL.rstrip("/") + endpoint,
             files={"image": ("sel.png", crop_bytes, "image/png")},
+            headers={"X-Request-ID": _trace()},
             timeout=180,
         )
         if r.status_code >= 500:
+            record_failure("ocr_http")
             raise RuntimeError(f"recognizer error ({r.status_code})")
         r.raise_for_status()
         body = r.json()
+        record_success("ocr_http")
     except requests.HTTPError as e:
         raise NonRetryableJobError(f"recognizer error: {e}")
     except requests.RequestException as e:
+        record_failure("ocr_http")
         raise RuntimeError(f"recognizer unavailable: {e}")
 
     if kind == "line":
@@ -532,7 +603,56 @@ def run_recognize_rect(page_id, rect, kind: str = "selection") -> dict:
     }
 
 
+def run_pdf_ingest(document_id) -> dict:
+    """Render stored PDF pages into Page rows INSIDE a worker (never in web HTTP).
+
+    All Page rows are created atomically in one bulk_create after rendering, so
+    a retry after a crash never duplicates pages.
+    """
+    import pymupdf
+
+    try:
+        doc = Document.objects.get(pk=document_id)
+    except Document.DoesNotExist:
+        raise NonRetryableJobError("document gone")
+    if not doc.source_pdf:
+        raise NonRetryableJobError("document has no source_pdf")
+
+    if Page.objects.filter(document_id=doc.pk).exists():
+        enqueue_document(doc.pk)
+        return {"pages": Page.objects.filter(document_id=doc.pk).count(), "already": True}
+
+    with doc.source_pdf.open("rb") as f:
+        data = f.read()
+    pdf = pymupdf.open(stream=data, filetype="pdf")
+    pages: list[Page] = []
+    try:
+        if pdf.needs_pass or pdf.is_encrypted:
+            raise NonRetryableJobError("encrypted PDFs are rejected")
+        if pdf.embfile_names():
+            raise NonRetryableJobError("PDFs with embedded files are rejected")
+        if pdf.page_count > settings.MAX_PDF_PAGES:
+            raise NonRetryableJobError("too many pages")
+        for i, pg in enumerate(pdf, start=1):
+            area_pt = max(pg.rect.width * pg.rect.height, 1.0)
+            dpi = int(min(300.0, max(72.0, 72.0 * (8_000_000 / area_pt) ** 0.5)))
+            pix = pg.get_pixmap(dpi=dpi)
+            img = pix.tobytes("png")
+            p = Page(document_id=doc.pk, page_no=i, status="queued", prep={}, ocr_rev=-1)
+            p.image.save(f"page-{i:03d}.png", ContentFile(img), save=False)
+            pages.append(p)
+    finally:
+        pdf.close()
+
+    with transaction.atomic():
+        if not Page.objects.filter(document_id=doc.pk).exists():
+            Page.objects.bulk_create(pages)
+    enqueue_document(doc.pk)
+    return {"pages": len(pages)}
+
+
 HANDLERS = {
+    "pdf_ingest": lambda job: run_pdf_ingest(job.document_id),
     "ocr_page": lambda job: run_ocr_page(job.page_id, expected_rev=job.rev),
     "region_reread": lambda job: run_region_reread(
         job.page_id, int(job.payload.get("idx", -1)),
@@ -561,40 +681,65 @@ def execute_job(job: Job, with_heartbeat: bool = True) -> str:
         fail_job(job.pk, f"unknown job kind {job.kind}", retryable=False)
         return "failed"
 
+    trace_token = TRACE_ID.set(job.payload.get("_trace_id") or ensure_trace_id())
+    t0 = time.perf_counter()
+    log = logging.getLogger("nbai.jobs")
+
+    def finish_log(outcome: str):
+        ms = round((time.perf_counter() - t0) * 1000, 2)
+        log.info(
+            "job.finished outcome=%s", outcome,
+            extra={"job_id": str(job.pk), "kind": job.kind, "lane": job.lane, "ms": ms},
+        )
+
     try:
-        if with_heartbeat:
-            with LeaseKeeper(job.pk):
+        try:
+            if with_heartbeat:
+                with LeaseKeeper(job.pk):
+                    result = handler(job)
+            else:
                 result = handler(job)
-        else:
-            result = handler(job)
-        complete_job(job.pk, result if isinstance(result, dict) else {"result": result})
-        if job.kind == "ocr_page" and job.document_id:
-            _reconcile_document(job.document_id)
-        _close()
-        return "done"
-    except NonRetryableJobError as e:
-        fail_job(job.pk, str(e), retryable=False)
-        _on_job_permanent_failure(job, str(e))
-        _close()
-        return "failed"
-    except Exception as e:
-        log.warning("job %s (%s) failed attempt %s: %r", job.pk, job.kind, job.attempts, e)
-        fail_job(job.pk, f"{type(e).__name__}: {e}", retryable=True)
-        j = Job.objects.filter(pk=job.pk).values("status", "error").first()
-        _close()
-        if j and j["status"] == "failed":
-            _on_job_permanent_failure(job, j["error"])
-        return j["status"] if j else "failed"
+            complete_job(job.pk, result if isinstance(result, dict) else {"result": result})
+            if job.kind in ("ocr_page", "pdf_ingest") and job.document_id:
+                _reconcile_document(job.document_id)
+            finish_log("done")
+            _close()
+            return "done"
+        except CircuitOpenError as e:
+            # Dependency circuit is open: requeue after cooldown WITHOUT burning attempts.
+            defer_job(job.pk, max(5, e.retry_after))
+            finish_log("deferred_circuit_open")
+            _close()
+            return "deferred"
+        except NonRetryableJobError as e:
+            fail_job(job.pk, str(e), retryable=False)
+            _on_job_permanent_failure(job, str(e))
+            finish_log("failed")
+            _close()
+            return "failed"
+        except Exception as e:
+            log.warning("job %s (%s) failed attempt %s: %r", job.pk, job.kind, job.attempts, e)
+            fail_job(job.pk, f"{type(e).__name__}: {e}", retryable=True)
+            j = Job.objects.filter(pk=job.pk).values("status", "error").first()
+            _close()
+            if j and j["status"] == "failed":
+                _on_job_permanent_failure(job, j["error"])
+            finish_log(j["status"] if j else "failed")
+            return j["status"] if j else "failed"
+    finally:
+        TRACE_ID.reset(trace_token)
 
 
 def _on_job_permanent_failure(job: Job, error: str) -> None:
-    """Ensure a failed OCR job never leaves a page stuck in 'processing' forever."""
+    """Ensure a failed job never leaves a page or document stuck in 'processing'."""
     if job.kind == "ocr_page" and job.page_id:
         Page.objects.filter(pk=job.page_id, prep_rev=job.rev).exclude(ocr_rev=job.rev).update(
             status="failed", ocr_rev=job.rev, raw_text="", regions=[],
         )
         if job.document_id:
             _reconcile_document(job.document_id)
+    elif job.kind == "pdf_ingest" and job.document_id:
+        Document.objects.filter(pk=job.document_id).update(status="failed", error=error[:500])
 
 
 def run_jobs_once(lanes=("ocr", "rec", "llm"), limit: int = 1000) -> int:

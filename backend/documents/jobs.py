@@ -16,9 +16,11 @@ import threading
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.db import IntegrityError, close_old_connections
-from django.db.models import Count
+from django.db.models import Count, F, Q, Value
+from django.db.models.functions import Greatest
 from django.utils import timezone
 
+from config.observability import ensure_trace_id, get_trace_id
 from .models import Job, LaneTurn
 
 
@@ -63,8 +65,8 @@ def enqueue_job(*, kind: str, lane: str, owner, page=None, document=None, priori
 
     if dedupe:
         qs = Job.objects.filter(lane=lane, kind=kind, status__in=("queued", "running"), rev=rev)
-        if page is not None:
-            qs = qs.filter(page_id=page.pk)
+        qs = qs.filter(page_id=page.pk if page is not None else None)
+        qs = qs.filter(document_id=document.pk if document is not None else None)
         if kind == "region_reread" and "idx" in payload:
             qs = qs.filter(payload__idx=payload["idx"])
         existing = qs.order_by("-priority", "created_at").first()
@@ -84,6 +86,7 @@ def enqueue_job(*, kind: str, lane: str, owner, page=None, document=None, priori
                 existing.save(update_fields=["priority", "payload", "owner"])
             return existing, False
 
+    payload.setdefault("_trace_id", get_trace_id() or ensure_trace_id())
     job = Job.objects.create(
         owner=owner, page=page, document=document, lane=lane, kind=kind,
         priority=priority, rev=rev, payload=payload, status="queued",
@@ -125,7 +128,7 @@ def requeue_stale(lanes: list[str], now=None) -> int:
     n = 0
     for j in stale:
         if j.attempts < MAX_ATTEMPTS:
-            n += Job.objects.filter(pk=j.pk, status="running").update(status="queued", started_at=None)
+            n += Job.objects.filter(pk=j.pk, status="running").update(status="queued", started_at=None, not_before=None)
         else:
             n += Job.objects.filter(pk=j.pk, status="running").update(
                 status="failed", finished_at=now, error="job lease expired (worker stopped responding)"
@@ -140,20 +143,24 @@ def claim_next_job(lanes: list[str] | tuple, worker_id: str | None = None) -> Jo
         return None
     now = timezone.now()
     cutoff = now - timedelta(seconds=LEASE_SECONDS)
+    due_q = Q(not_before__isnull=True) | Q(not_before__lte=now)
+
     def _fetch_candidates() -> list[Job]:
         cands = list(
-            Job.objects.filter(lane__in=lane_list, status="queued").order_by("-priority", "created_at")[:300]
+            Job.objects.filter(lane__in=lane_list, status="queued").filter(due_q)
+            .order_by("-priority", "created_at")[:300]
         )
         # Guarantee EVERY waiting user is represented even if another user has
         # >300 jobs queued ahead of them (otherwise fair round-robin couldn't see B).
         present = {j.owner_id for j in cands}
         all_waiting = list(
-            Job.objects.filter(lane__in=lane_list, status="queued").values_list("owner_id", flat=True).distinct()[:200]
+            Job.objects.filter(lane__in=lane_list, status="queued").filter(due_q)
+            .values_list("owner_id", flat=True).distinct()[:200]
         )
         missing = [uid for uid in all_waiting if uid not in present]
         for uid in missing[:50]:
             cands.extend(list(
-                Job.objects.filter(lane__in=lane_list, status="queued", owner_id=uid)
+                Job.objects.filter(lane__in=lane_list, status="queued", owner_id=uid).filter(due_q)
                 .order_by("-priority", "created_at")[:3]
             ))
         return cands
@@ -218,6 +225,20 @@ def heartbeat(job_id) -> None:
 def complete_job(job_id, result: dict | None = None) -> None:
     Job.objects.filter(pk=job_id, status="running").update(
         status="done", result=result or {}, finished_at=timezone.now(), error=""
+    )
+
+
+def defer_job(job_id, delay_seconds: float) -> None:
+    """Requeue without burning an attempt (circuit breaker cooldown / busy lane).
+
+    Undo the +1 attempt added at claim time and hold job until not_before.
+    """
+    now = timezone.now()
+    Job.objects.filter(pk=job_id, status="running").update(
+        status="queued",
+        started_at=None,
+        not_before=now + timedelta(seconds=max(1.0, float(delay_seconds))),
+        attempts=Greatest(F("attempts") - Value(1), Value(0)),
     )
 
 

@@ -7,6 +7,8 @@ type DocumentSummary = {
   filename: string;
   kind: string;
   pages?: unknown[];
+  page_count?: number;
+  created?: string;
   status: string;
 };
 
@@ -15,24 +17,42 @@ const acceptedFiles = '.pdf,.jpg,.jpeg,.png,.heic,.heif';
 export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: string) => void }) {
   const [docs, setDocs] = useState<DocumentSummary[] | null>(null);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [pageNum, setPageNum] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [hasNext, setHasNext] = useState(false);
+  const [hasPrev, setHasPrev] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const uploading = useRef(false);
 
+  // Debounce search input (300ms) so each keystroke doesn't fire an API request.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPageNum(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
   async function refresh() {
     setError('');
     try {
-      const result = await api.listDocuments();
-      setDocs(Array.isArray(result) ? result : result.results || []);
+      const result = await api.listDocuments({ page: pageNum, q: debouncedSearch });
+      const rows = Array.isArray(result) ? result : result.results || [];
+      setDocs(rows);
+      setTotalCount(typeof result?.count === 'number' ? result.count : rows.length);
+      setHasNext(!Array.isArray(result) && !!result.next);
+      setHasPrev(!Array.isArray(result) && !!result.previous);
     } catch (failure) {
       setDocs((current) => current ?? []);
       setError(failure instanceof Error ? failure.message : 'Could not load your documents.');
     }
   }
 
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { refresh(); }, [pageNum, debouncedSearch]);
 
   async function upload(files: File[]) {
     if (!files.length || uploading.current) return;
@@ -59,13 +79,16 @@ export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: stri
     try {
       await api.deleteDocument(doc.id);
       setDocs((current) => current?.filter((item) => item.id !== doc.id) ?? []);
+      setTotalCount((c) => Math.max(0, c - 1));
+      if (docs && docs.length === 1 && pageNum > 1) setPageNum((p) => p - 1);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not delete the document.');
     }
   }
 
-  const query = search.trim().toLocaleLowerCase();
-  const matches = (docs ?? []).filter((doc) => doc.filename.toLocaleLowerCase().includes(query));
+  const query = debouncedSearch.trim();
+  const matches = docs ?? [];
+  const totalPages = Math.max(1, Math.ceil(totalCount / 25));
   return (
     <div className="workspace-library">
       <header className="workspace-heading">
@@ -116,26 +139,60 @@ export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: stri
         <header className="library-heading">
           <div>
             <h2 id="library-heading">Your library</h2>
-            {docs && <p>{query ? `${matches.length} of ${docs.length}` : docs.length} {docs.length === 1 ? 'document' : 'documents'}</p>}
+            {docs && <p>{query ? `${totalCount} matching` : totalCount} {totalCount === 1 ? 'document' : 'documents'}</p>}
           </div>
-          {!!docs?.length && <input className="workspace-field library-search" type="search" aria-label="Search documents"
-            placeholder="Search by filename" value={search} onChange={(event) => setSearch(event.target.value)} />}
+          {docs && (totalCount > 0 || search.length > 0) && (
+            <input className="workspace-field library-search" type="search" aria-label="Search documents"
+              placeholder="Search by filename" value={search} onChange={(event) => setSearch(event.target.value)} />
+          )}
         </header>
-        {docs === null ? <p className="library-empty" role="status">Loading documents…</p> : matches.length ? (
+        {docs === null ? (
+          <div role="status" aria-label="Loading documents" aria-busy="true">
+            <span className="sr-only">Loading documents…</span>
+            <ul className="library-files" aria-hidden="true">
+              {[0, 1, 2, 3].map((k) => (
+                <li className="library-file" key={k}>
+                  <span className="skeleton skeleton-box" />
+                  <div className="library-file-name">
+                    <span className="skeleton skeleton-line" style={{ width: '55%' }} />
+                    <span className="skeleton skeleton-line" style={{ width: '28%' }} />
+                  </div>
+                  <span className="skeleton skeleton-pill" />
+                  <span className="skeleton skeleton-btn" />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : matches.length ? (
+          <>
           <ul className="library-files" aria-label="Uploaded documents">
-            {matches.map((doc) => (
+            {matches.map((doc) => {
+              const pagesCount = doc.page_count !== undefined ? doc.page_count : doc.pages?.length;
+              return (
               <li className="library-file" key={doc.id}>
                 <span className="library-file-type" aria-hidden="true">{doc.kind === 'pdf' ? 'PDF' : 'IMG'}</span>
                 <div className="library-file-name">
                   <button type="button" className="workspace-text-button" onClick={() => onOpen(doc.id)}>{doc.filename}</button>
-                  {doc.pages && <span>{doc.pages.length} {doc.pages.length === 1 ? 'page' : 'pages'}</span>}
+                  <span>
+                    {pagesCount !== undefined && `${pagesCount} ${pagesCount === 1 ? 'page' : 'pages'}`}
+                    {doc.created ? `${pagesCount !== undefined ? ' · ' : ''}${new Date(doc.created).toLocaleDateString()}` : ''}
+                  </span>
                 </div>
                 <DocumentStatus status={doc.status} />
                 <button type="button" className="workspace-button workspace-quiet is-danger"
                   aria-label={`Delete ${doc.filename}`} onClick={() => remove(doc)}>Delete</button>
               </li>
-            ))}
+              );
+            })}
           </ul>
+          {(totalCount > 25 || pageNum > 1) && (
+            <div className="workspace-actions library-pager">
+              <button type="button" className="workspace-button workspace-quiet" disabled={!hasPrev} onClick={() => setPageNum((p) => Math.max(1, p - 1))}>Previous</button>
+              <span role="status">Page {pageNum} of {totalPages}</span>
+              <button type="button" className="workspace-button workspace-quiet" disabled={!hasNext} onClick={() => setPageNum((p) => p + 1)}>Next</button>
+            </div>
+          )}
+          </>
         ) : (
           <div className="library-empty">
             <span className="workspace-paper-icon" aria-hidden="true" />

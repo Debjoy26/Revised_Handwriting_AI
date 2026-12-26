@@ -1,7 +1,8 @@
 from django.urls import path
-from . import views
+from . import ops, views
 
 urlpatterns = [
+    path("ops/metrics/", ops.OpsMetricsView.as_view()),
     path("documents/", views.DocumentListCreate.as_view()),
     path("documents/<uuid:pk>/", views.DocumentDetail.as_view()),
     path("identity/", views.IdentityView.as_view()),

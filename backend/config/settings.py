@@ -23,12 +23,14 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "config.observability.ObservabilityMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "config.idempotency.IdempotencyMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
 
@@ -45,6 +47,8 @@ REST_FRAMEWORK = {
         "ocr": os.environ.get("NBAI_OCR_QUOTA", "30/min"),
         "spelling": os.environ.get("NBAI_SPELLING_QUOTA", "60/min"),
     },
+    # Behind reverse proxies so rate limiting keys on real client IP, not proxy IP.
+    "NUM_PROXIES": int(os.environ.get("NBAI_NUM_PROXIES", "1") or 1),
 }
 # AllowAllUsers: authenticate() must RETURN inactive users so the login view
 # can tell "wrong password" (401) apart from "email not verified" (403).
@@ -72,7 +76,9 @@ DATABASES = {
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-PASSWORD_HASHERS = ["django.contrib.auth.hashers.Argon2PasswordHasher"] + [
+PASSWORD_HASHERS = [
+    "accounts.hashers.Argon2idPasswordHasher",
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
     "django.contrib.auth.hashers.PBKDF2PasswordHasher",
 ]
 AUTH_PASSWORD_VALIDATORS = [    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -89,6 +95,8 @@ EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "1") == "1"
+# External SMTP timeout (Django default None = infinite hang on stalled connection!).
+EMAIL_TIMEOUT = int(os.environ.get("NBAI_EMAIL_TIMEOUT", "10") or 10)
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "Handwriting AI <noreply@example.com>")
 
 OCR_SERVICE_URL = os.environ.get("OCR_SERVICE_URL", "http://127.0.0.1:8001")
@@ -107,10 +115,31 @@ FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:5173")
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get("CSRF_TRUSTED_ORIGINS", FRONTEND_URL).split(",") if o]
 CORS_ALLOWED_ORIGINS = [o for o in os.environ.get("CORS_ALLOWED_ORIGINS", FRONTEND_URL).split(",") if o]
 CORS_ALLOW_CREDENTIALS = True
-SESSION_COOKIE_SAMESITE = "None" if FRONTEND_URL.startswith("https://") else "Lax"
-SESSION_COOKIE_SECURE = FRONTEND_URL.startswith("https://")
-CSRF_COOKIE_SAMESITE = SESSION_COOKIE_SAMESITE
+# Secure cookies & session expiration (env-overridable for local HTTP dev only).
+_COOKIE_SECURE_DEFAULT = "1" if (not DEBUG or FRONTEND_URL.startswith("https://")) else "0"
+SESSION_COOKIE_SECURE = os.environ.get("NBAI_COOKIE_SECURE", _COOKIE_SECURE_DEFAULT) == "1"
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
+SESSION_COOKIE_SAMESITE = os.environ.get("NBAI_COOKIE_SAMESITE", "Lax")
+CSRF_COOKIE_SAMESITE = SESSION_COOKIE_SAMESITE
+SESSION_COOKIE_HTTPONLY = True
+CSRF_COOKIE_HTTPONLY = False  # frontend JS reads csrftoken cookie to send X-CSRFToken header
+# Session expiry: 14 days idle timeout with rolling refresh; "remember me" off sets expiry=0 at login.
+SESSION_COOKIE_AGE = int(os.environ.get("NBAI_SESSION_COOKIE_AGE", str(14 * 24 * 3600)) or 14 * 24 * 3600)
+SESSION_SAVE_EVERY_REQUEST = True
+SESSION_ENGINE = "django.contrib.sessions.backends.db"  # DB sessions -> stateless web servers
+
+# Redis shared cache (rate limits, breaker state, identity/spelling caches).
+# Without REDIS_URL (dev/tests), Django default local-memory cache is used.
+_REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+if _REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "config.cache.ResilientRedisCache",
+            "LOCATION": _REDIS_URL,
+            "TIMEOUT": 300,
+            "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
+        }
+    }
 # Behind the TLS-terminating proxy (Caddy, or Cloudflare -> Caddy), Django
 # must trust X-Forwarded-Proto to know the outer request was HTTPS.
 # Only correct because the proxy strips/sets this header and direct
@@ -145,3 +174,24 @@ if _db:
         DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 MEDIA_ROOT = Path(os.environ.get("NBAI_MEDIA_ROOT", str(BASE_DIR / "media")))
 STATIC_ROOT = Path(os.environ.get("NBAI_STATIC_ROOT", str(BASE_DIR / "static")))
+
+
+# Structured JSON logging with UTC timestamps + trace_id on every line.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'json': {'()': 'config.observability.JsonLogFormatter'},
+    },
+    'handlers': {
+        'console_json': {'class': 'logging.StreamHandler', 'formatter': 'json'},
+    },
+    'root': {
+        'handlers': ['console_json'],
+        'level': os.environ.get('NBAI_LOG_LEVEL', 'INFO'),
+    },
+    'loggers': {
+        'django.db.backends': {'level': 'WARNING', 'propagate': True},
+        'django.server': {'level': 'WARNING', 'propagate': True},
+    },
+}

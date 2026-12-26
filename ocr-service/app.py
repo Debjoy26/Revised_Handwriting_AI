@@ -4,7 +4,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from ocr.engine import DROP_SCORE, OcrEngine
@@ -14,6 +14,43 @@ from ocr import imageops
 MODELS_DIR = Path(os.environ.get("MODELS_DIR", "../models"))
 
 app = FastAPI(title="ocr-service")
+
+
+from ocr.circuit import OllamaCircuitBreaker
+
+_llm_breaker = OllamaCircuitBreaker()
+
+
+@app.middleware("http")
+async def trace_and_log(request: Request, call_next):
+    """Propagate X-Request-ID, add it to response, emit structured JSON access log with UTC ts."""
+    import json as _json
+    import time as _time
+    from datetime import datetime as _dt, timezone as _tz
+
+    tid = (request.headers.get("x-request-id") or "").strip()[:64]
+    t0 = _time.perf_counter()
+    try:
+        resp = await call_next(request)
+        status = resp.status_code
+    except Exception as e:
+        status = 500
+        ms = round((_time.perf_counter() - t0) * 1000, 2)
+        print(_json.dumps({
+            "ts": _dt.now(_tz.utc).isoformat().replace("+00:00", "Z"),
+            "level": "ERROR", "logger": "ocr.access", "trace_id": tid,
+            "method": request.method, "path": request.url.path, "status": status, "ms": ms, "msg": type(e).__name__,
+        }), flush=True)
+        raise
+    ms = round((_time.perf_counter() - t0) * 1000, 2)
+    resp.headers["X-Request-ID"] = tid
+    if request.url.path != "/health":
+        print(_json.dumps({
+            "ts": _dt.now(_tz.utc).isoformat().replace("+00:00", "Z"),
+            "level": "INFO", "logger": "ocr.access", "trace_id": tid,
+            "method": request.method, "path": request.url.path, "status": status, "ms": ms, "msg": "http.request",
+        }), flush=True)
+    return resp
 
 
 @lru_cache(maxsize=1)
@@ -104,7 +141,14 @@ def ocr_reread(image: UploadFile = File(...), before: str = Form(""), after: str
     bgr = imageops.decode_apply_exif(data)
     try:
         if engine.llm is not None:
-            text = engine.llm.reread(bgr, before or "", after or "")
+            if not _llm_breaker.allow():
+                raise HTTPException(status_code=503, detail="llm circuit open (ollama temporarily unavailable)")
+            try:
+                text = engine.llm.reread(bgr, before or "", after or "")
+            except Exception:
+                _llm_breaker.record_failure()
+                raise
+            _llm_breaker.record_success()
             return JSONResponse({"text": text, "source": "llm"})
         htr_text, htr_score = engine.htr.reread(bgr)
         return JSONResponse({"text": htr_text, "source": "htr", "score": htr_score})

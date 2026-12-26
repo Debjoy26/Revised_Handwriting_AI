@@ -35,11 +35,29 @@ x-app-env: &app-env
   NBAI_STATIC_ROOT: ${NBAI_STATIC_ROOT:-/data/static}
   NBAI_SPELLING_QUOTA: ${NBAI_SPELLING_QUOTA:-60/min}
   OCR_SERVICE_URL: http://ocr-service:8001
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  NBAI_NUM_PROXIES: ${NBAI_NUM_PROXIES:-2}
 
 x-data-volume: &data-volume
   - "${NBAI_DATA_BIND:-webdata}:/data"
 
 services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Cache/rate-limit/breaker store: LRU eviction below container memory limit
+    # so Redis evicts keys instead of ever hitting cgroup OOM.
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: ${REDIS_MEM_LIMIT:-320m}
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -75,17 +93,19 @@ services:
   backend:
     build: ../backend
     restart: unless-stopped
+    # Stateless web replicas (sessions in Postgres, cache in Redis, jobs in Postgres).
+    # NO host port here — host nginx proxies to `lb`, which balances all replicas.
     command:
       - gunicorn
       - config.wsgi:application
       - -w
-      - "${NBAI_WEB_WORKERS:-3}"
+      - "${NBAI_WEB_WORKERS:-2}"
       - --threads
       - "${NBAI_WEB_THREADS:-4}"
       - -b
       - 0.0.0.0:8000
       - -t
-      - "${NBAI_WEB_TIMEOUT:-120}"
+      - "${NBAI_WEB_TIMEOUT:-60}"
     environment: *app-env
     volumes: *data-volume
     depends_on:
@@ -93,9 +113,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    ports:
-      # Bound to 127.0.0.1 so the API is never directly public (nginx proxies).
-      - "${NBAI_BACKEND_PUBLISH:-127.0.0.1:8000}:8000"
+      redis:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/csrf/',timeout=5)"]
       interval: 30s
@@ -103,9 +122,33 @@ services:
       retries: 3
       start_period: 20s
     deploy:
+      replicas: ${NBAI_WEB_REPLICAS:-2}
       resources:
         limits:
           memory: ${BACKEND_MEM_LIMIT:-1g}
+
+  # Load balancer for API traffic across backend replicas (failover via proxy_next_upstream).
+  lb:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./nginx/lb.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      # Bound to 127.0.0.1; host nginx proxies public HTTPS traffic here.
+      - "${NBAI_BACKEND_PUBLISH:-127.0.0.1:8000}:8000"
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8000/api/csrf/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 128m
 
   worker-fg:
     build: ../backend
@@ -122,6 +165,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_started
       ocr-service:
         condition: service_started
     deploy:
@@ -145,6 +190,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_started
     deploy:
       replicas: ${NBAI_LLM_REPLICAS:-1}
       resources:

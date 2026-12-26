@@ -28,6 +28,21 @@ Run on VPS: `nproc; free -h` to see vCPUs and RAM.
 
 ---
 
+> **Before cutover:** all 28 pre-deploy production checklist items (`docs/PRODUCTION_CHECKLIST.md`) are implemented and tested locally on top of Phase 1. New pieces in compose: `redis` (shared cache/rate limits/breakers) and `lb` (nginx load balancer across `backend` replicas, owning `NBAI_BACKEND_PUBLISH` port). Host nginx `proxy_pass` to `127.0.0.1:8055` does **not** need changing — `lb` binds that exact port.
+>
+> **Subsequent deploys after cutover (how every next build runs):**
+> - Backend / worker / OCR container changes: run `bash infra/deploy.sh` (or `bash infra/deploy.sh <tag-or-sha>`) on the VPS. Sequence: immediate pre-deploy backup (`pg_dump -Fc` + media + `.env`) → checkout target ref → **build images while old containers keep serving** → **additive migrate** while old web serves → graceful worker replacement (`SIGTERM` drain finishes in-flight jobs) → replace `backend` replicas behind `lb` + graceful `lb` `nginx -s reload` → health gate (HTTP + DB check + workers running + `lb` HTTP). On any command failure (`trap ERR`) or failed health gate it **automatically rolls back** to `OLD_SHA` and previous compose file. Note: build step uses VPS CPU, so prefer off-peak windows on small CPU VPSes.
+> - Frontend static changes (`frontend/dist/`): not a container — upload with **assets first, `index.html` last** from Windows PowerShell after `npm run build`:
+>   ```powershell
+>   scp -r dist/assets/* root@189.31.45.199:/var/www/handwriting/dist/assets/
+>   scp -r dist/* root@189.31.45.199:/var/www/handwriting/dist/
+>   ```
+>   Old content-hashed JS files stay on disk so already-open browser tabs never break.
+
+**Timeout & tracing defaults:**
+- External HTTP/email timeouts: browser→API 30s (`fetchWithTimeout`, 120s uploads; timeouts never blind-retried), `lb`→backend connect 5s / read 120s, gunicorn `-t 60`, worker→`/ocr` 600s, worker→`/ocr-reread` 300s, worker→`/ocr-line` 180s, `/health` 3s, Ollama `urlopen` `NBAI_LLM_TIMEOUT_S`, and **SMTP `EMAIL_TIMEOUT` 10s** (`NBAI_EMAIL_TIMEOUT`, previously infinite). Recommended `.env` on CPU VPS: `NBAI_LLM_TIMEOUT_S=120` so a stuck LLM call fails/defers within 2 minutes instead of 5.
+- Tracing & p95: `X-Request-ID` (`trace_id`) in structured JSON logs propagates across web → `Job` → worker → `ocr-service`; staff-only `GET /api/ops/metrics/` exposes p50/p95/p99 + queue + circuit states. OpenTelemetry was intentionally not added by default (avoids extra collector RAM on CPU VPS); can be added later behind an optional profile if span waterfalls are wanted.
+
 ## Cutover steps (ordered — do not skip step 3 or 4)
 
 ### Step 1 — Pre-upgrade safety snapshot on VPS
@@ -91,7 +106,11 @@ Verify:
 docker compose -f infra/compose.vps.yaml --env-file .env ps
 docker compose -f infra/compose.vps.yaml --env-file .env logs worker-fg --tail 20
 ```
-You should see `infra-db-1` healthy, `infra-backend-1` running (gunicorn 3 workers × 4 threads), `infra-worker-fg-*` running and logging `runworker started lanes=['ocr', 'rec']`, and `infra-worker-llm-*` running. Old orphaned containers should be gone (`up -d` replaces services in the same compose project `infra`).
+You should see `infra-db-1` healthy, `infra-redis-1` running, `infra-backend-1`/`infra-backend-2` running (stateless gunicorn web replicas, NO direct host ports), `infra-lb-1` running (binds `NBAI_BACKEND_PUBLISH`, default `127.0.0.1:8000` or your `.env` `127.0.0.1:8055`), `infra-worker-fg-*` logging `runworker started`, and `infra-worker-llm-*` running.
+
+**Ops metrics & p95 (staff/admin users only):** create/elevate an admin only via `createsuperuser` / Django admin (normal users cannot escalate via API), log in as admin, and open `https://handwriting.maxdigitaltechnologies.com/api/ops/metrics/` → shows p50/p95/p99 latency per route, queue depths, circuit breaker states, `cache_ok`, and UTC timestamp.
+
+**Brotli/gzip for static frontend:** `lb` already gzips JSON responses. For static `dist/` on host nginx, copy `infra/nginx/brotli-static.conf` into your `handwriting` nginx server block after checking `nginx -V 2>&1 | grep -o brotli` — Brotli lines in that file stay commented unless your host nginx has `ngx_brotli` installed (`gzip` works out of the box on every nginx). Always run `nginx -t` before reloading.
 
 ### Step 6 — Nginx timeout (only inside `handwriting` server block — do NOT touch coworker blocks)
 Because web requests are now fast, default `60s` is enough for most calls, but raise to `120s` for big PDF uploads:

@@ -39,10 +39,7 @@ if "${DC[@]}" ps --status running -q db 2>/dev/null | grep -q .; then
   "${DC[@]}" exec -T db sh -c 'pg_dump -U "${POSTGRES_USER:-nbai}" "${POSTGRES_DB:-nbai}"' | gzip > "$BK/postgres.sql.gz" || true
   BCID="$("${DC[@]}" ps -q backend | head -n1 || true)"
   if [ -n "$BCID" ]; then
-    if docker exec "$BCID" python manage.py dumpdata \
-      --exclude contenttypes --exclude auth.permission --exclude sessions.session \
-      --exclude documents.job --exclude documents.laneturnturn \
-      --format json -o /tmp/rollback_export.json; then
+    if docker exec "$BCID" python manage.py export_rollback_data -o /tmp/rollback_export.json; then
       docker cp "$BCID:/tmp/rollback_export.json" "$BK/export.json"
     fi
   fi
@@ -52,8 +49,11 @@ fi
 git fetch --all --tags
 git checkout -B rollback-work "$REF"
 
-# 3) Rebuild and start target's web + OCR services; stop Phase-1 orphans safely.
-"${DC[@]}" up -d --build --remove-orphans backend ocr-service
+# 3) Rebuild and start target's web + OCR (+ lb if present); stop orphans safely.
+TARGET_SVCS="backend ocr-service"
+if grep -q '^  lb:' "$CF"; then TARGET_SVCS="$TARGET_SVCS lb"; fi
+# shellcheck disable=SC2086
+"${DC[@]}" up -d --build --remove-orphans $TARGET_SVCS
 
 # 4) If target compose is SQLite-based, restore Postgres export into a NEW SQLite file.
 if ! grep -q 'postgres:' "$CF"; then

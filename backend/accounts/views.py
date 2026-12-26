@@ -280,14 +280,20 @@ class MeView(views.APIView):
         return profile
 
     def get(self, request):
+        from .permissions import user_role
+
         p = self._profile(request.user)
         return Response({
             "username": request.user.username,
+            "role": user_role(request.user),
             "spelling_enabled": p.spelling_enabled,
             "spelling_lang": p.spelling_lang,
         })
 
     def patch(self, request):
+        # RBAC anti-escalation: privilege fields are never client-editable here.
+        if any(k in request.data for k in ("is_staff", "is_superuser", "role", "is_active", "permissions", "groups")):
+            return Response({"detail": "role or privilege fields cannot be changed via profile"}, status=400)
         p = self._profile(request.user)
         if "spelling_enabled" in request.data:
             p.spelling_enabled = bool(request.data["spelling_enabled"])

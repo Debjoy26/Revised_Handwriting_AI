@@ -3,11 +3,13 @@ const API_BASE = (import.meta as any).env?.VITE_API_BASE || '';
 export class ApiError extends Error {
   status: number;
   retryAfter?: number;
-  constructor(message: string, status: number, retryAfter?: number, readonly response?: Record<string, unknown>) {
+  requestId?: string;
+  constructor(message: string, status: number, retryAfter?: number, readonly response?: Record<string, unknown>, requestId?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.retryAfter = retryAfter;
+    this.requestId = requestId;
   }
 }
 
@@ -37,7 +39,32 @@ async function throwHttp(res: Response, fallback: string): Promise<never> {
   let body: any = null;
   try { body = await res.json(); } catch { /* non-JSON body */ }
   const retryAfter = res.status === 429 ? retryAfterSeconds(res, body) : undefined;
-  throw new ApiError(friendlyMessage(res.status, body, fallback, retryAfter), res.status, retryAfter, body);
+  const reqId = res.headers.get('x-request-id') || undefined;
+  const baseMsg = friendlyMessage(res.status, body, fallback, retryAfter);
+  const msg = reqId ? `${baseMsg} [ref: ${reqId}]` : baseMsg;
+  throw new ApiError(msg, res.status, retryAfter, body, reqId);
+}
+
+function newIdemKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch { /* fallback */ }
+  return 'k-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+}
+
+function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  return fetch(url, { ...init, signal: ctl.signal })
+    .catch((e: any) => {
+      if (e?.name === 'AbortError') {
+        const err: any = new Error('Request timed out — server did not respond in time. Please check and retry.');
+        err.isTimeout = true;
+        throw err;
+      }
+      throw e;
+    })
+    .finally(() => clearTimeout(timer));
 }
 
 function getCookie(name: string): string {
@@ -56,18 +83,37 @@ async function csrfToken(): Promise<string> {
 
 async function mut(path: string, init: RequestInit = {}): Promise<any> {
   const t = await csrfToken();
-  const res = await fetch(API_BASE + path, {
-    ...init,
-    credentials: 'include',
-    headers: { 'X-CSRFToken': t, ...(init.headers || {}) },
-  });
+  const method = (init.method || 'POST').toUpperCase();
+  const headers: Record<string, string> = {
+    'X-CSRFToken': t,
+    ...((init.headers || {}) as Record<string, string>),
+  };
+  // Idempotency-Key on every POST: retries reuse the same key so the server never
+  // creates duplicate documents or duplicate jobs from a flaky network retry.
+  const idem = headers['Idempotency-Key'] || (method === 'POST' ? newIdemKey() : undefined);
+  if (idem) headers['Idempotency-Key'] = idem;
+  const reqInit: RequestInit = { ...init, method, credentials: 'include', headers };
+
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(API_BASE + path, reqInit, 30_000);
+  } catch (e: any) {
+    // Retry ONCE only on immediate connection failure (not timeout — server may
+    // still be processing the first request under this Idempotency-Key).
+    if (method === 'POST' && idem && !e?.isTimeout) {
+      await new Promise((r) => setTimeout(r, 800));
+      res = await fetchWithTimeout(API_BASE + path, reqInit, 30_000);
+    } else {
+      throw e;
+    }
+  }
   if (!res.ok) return throwHttp(res, path);
   const ct = res.headers.get('content-type') || '';
   return ct.includes('json') ? res.json() : res.text();
 }
 
 async function get(path: string): Promise<any> {
-  const res = await fetch(API_BASE + path, { credentials: 'include' });
+  const res = await fetchWithTimeout(API_BASE + path, { credentials: 'include' }, 30_000);
   if (res.status === 403) throw new ApiError('forbidden — please log in again', 403);
   if (!res.ok) return throwHttp(res, path);
   return res.json();
@@ -104,13 +150,22 @@ export const verifyEmail = (uid: string, token: string) =>
 export const resendVerification = (email: string) =>
   mut('/api/verify-email/resend/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
 
-export const listDocuments = () => get('/api/documents/');
+export const listDocuments = (params?: { page?: number; q?: string }) => {
+  const qs = new URLSearchParams();
+  if (params?.page && params.page > 1) qs.set('page', String(params.page));
+  if (params?.q && params.q.trim()) qs.set('q', params.q.trim());
+  const s = qs.toString();
+  return get('/api/documents/' + (s ? '?' + s : ''));
+};
 
 export async function uploadDocument(files: File[]): Promise<{ id: string; skipped?: { name: string; reason: string }[] }> {
   const t = await csrfToken();
   const fd = new FormData();
   for (const f of files) fd.append('files', f, f.name);
-  const res = await fetch(API_BASE + '/api/documents/', { method: 'POST', body: fd, credentials: 'include', headers: { 'X-CSRFToken': t } });
+  const res = await fetchWithTimeout(API_BASE + '/api/documents/', {
+    method: 'POST', body: fd, credentials: 'include',
+    headers: { 'X-CSRFToken': t, 'Idempotency-Key': newIdemKey() },
+  }, 120_000); // large PDF/image uploads get 2 min client timeout
   if (!res.ok) {
     let why = 'upload ' + res.status;
     try {

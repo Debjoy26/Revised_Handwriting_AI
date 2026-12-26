@@ -9,6 +9,7 @@ from rest_framework import generics, permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from config.pagination import DocumentPagination
 from config.throttling import OcrQuotaThrottle, WriteThrottle
 from .models import Document, Page
 from .worker import enqueue_document
@@ -21,13 +22,27 @@ class PageSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "page_no", "image", "raw_text", "status", "prep", "regions"]
 
 
+class DocumentListSerializer(serializers.ModelSerializer):
+    """Lightweight library-list serializer: no nested pages/regions or full combined text.
+
+    Uses `page_count` annotated via Count("pages") in get_queryset -> constant SQL
+    queries (no N+1) and a tiny payload that stays fast for 100+ users.
+    """
+    page_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Document
+        fields = ["id", "filename", "kind", "status", "error", "page_count", "created"]
+        read_only_fields = ["id", "filename", "kind", "status", "error", "page_count", "created"]
+
+
 class DocumentSerializer(serializers.ModelSerializer):
     pages = PageSerializer(many=True, read_only=True)
     combined_text = serializers.SerializerMethodField()
 
     class Meta:
         model = Document
-        fields = ["id", "filename", "kind", "status", "error", "pages", "combined_text"]
+        fields = ["id", "filename", "kind", "status", "error", "pages", "combined_text", "created"]
         read_only_fields = ["id", "filename", "kind", "status", "error"]
 
     def get_combined_text(self, obj: Document) -> str:
@@ -122,8 +137,20 @@ class DocumentListCreate(generics.ListCreateAPIView):
     throttle_scope = "uploads"
     throttle_classes = [WriteThrottle, OcrQuotaThrottle]
 
+    pagination_class = DocumentPagination
+
+    def get_serializer_class(self):
+        return DocumentListSerializer if self.request.method == "GET" else DocumentSerializer
+
     def get_queryset(self):
-        return Document.objects.filter(owner=self.request.user).prefetch_related("pages")
+        from django.db.models import Count
+
+        qs = Document.objects.filter(owner=self.request.user).annotate(page_count=Count("pages")).order_by("-created", "id")
+        if self.request.method == "GET":
+            q = (self.request.query_params.get("q") or "").strip()[:120]
+            if q:
+                qs = qs.filter(filename__icontains=q)
+        return qs
 
     def create(self, request, *args, **kwargs):
         self._skipped: list = []
@@ -142,17 +169,27 @@ class DocumentListCreate(generics.ListCreateAPIView):
         is_pdf = first.name.lower().endswith(".pdf") or first.content_type == "application/pdf"
         kind = "pdf" if (is_pdf and len(files) == 1) else "images"
         if kind == "pdf":
+            from django.core.files.base import ContentFile
+
+            from .jobs import enqueue_job
+
             data = first.read()
             if len(data) > settings.MAX_PDF_BYTES:
                 raise serializers.ValidationError("PDF too large")
-            doc = serializer.save(owner=self.request.user, filename=first.name, kind=kind)
+            # Fast header-only validation; actual page rendering runs in worker jobs.
             try:
-                self._ingest_pdf_bytes(doc, data)
+                with pymupdf.open(stream=data, filetype="pdf") as pdf:
+                    _reject_encrypted(pdf)
+                    if pdf.page_count > settings.MAX_PDF_PAGES:
+                        raise ValueError("too many pages")
             except ValueError as e:
-                doc.status, doc.error = "failed", str(e)
-                doc.save(update_fields=["status", "error"])
                 raise serializers.ValidationError(str(e))
-            enqueue_document(doc.pk)
+            doc = serializer.save(owner=self.request.user, filename=first.name, kind=kind)
+            doc.source_pdf.save("source.pdf", ContentFile(data), save=True)
+            enqueue_job(
+                kind="pdf_ingest", lane="ocr", priority=0, owner=self.request.user,
+                page=None, document=doc, payload={}, dedupe=True,
+            )
             return
         # images: validate each file up front; skip bad ones with a reason
         # instead of failing the whole batch (desktop Add Images parity).
@@ -654,12 +691,31 @@ class IdentityView(APIView):
     def get(self, request):
         import requests
         from django.conf import settings
+        from django.core.cache import cache
 
+        from config.observability import get_trace_id
+        from .circuit import CircuitOpenError, check as circuit_check, record_failure, record_success
+
+        cached_ident = cache.get("identity_str")
         try:
-            r = requests.get(settings.OCR_SERVICE_URL.rstrip("/") + "/health", timeout=10)
-            ident = r.json().get("identity", "?") if r.ok else "ocr unavailable"
+            circuit_check("ocr_http")
+            r = requests.get(
+                settings.OCR_SERVICE_URL.rstrip("/") + "/health",
+                timeout=3,  # short API timeout — never hang page load on engine check
+                headers={"X-Request-ID": get_trace_id()},
+            )
+            if r.ok:
+                ident = r.json().get("identity", "?")
+                record_success("ocr_http")
+                cache.set("identity_str", ident, 60)
+            else:
+                record_failure("ocr_http")
+                ident = cached_ident or "ocr unavailable"
+        except CircuitOpenError:
+            ident = (str(cached_ident) + " (cached)") if cached_ident else "ocr-service temporarily unavailable (circuit open)"
         except requests.RequestException:
-            ident = "ocr unavailable"
+            record_failure("ocr_http")
+            ident = cached_ident or "ocr unavailable"
         return Response({"identity": ident})
 
 

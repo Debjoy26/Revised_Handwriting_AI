@@ -15,8 +15,25 @@ from . import textscan, words
 from .models import PersonalWord
 
 
+def _personal_cache_key(user) -> str:
+    return f"personal_words:{user.pk}"
+
+
 def _personal(user) -> set:
-    return set(PersonalWord.objects.filter(user=user).values_list("word", flat=True))
+    """Personal dictionary cached in shared Redis per user (prod only; DB in dev/tests)."""
+    from django.conf import settings
+    from django.core.cache import cache
+
+    backend = settings.CACHES["default"].get("BACKEND", "")
+    if "redis" not in backend.lower() and "resilientrediscache" not in backend.lower():
+        return set(PersonalWord.objects.filter(user=user).values_list("word", flat=True))
+    key = _personal_cache_key(user)
+    cached = cache.get(key)
+    if cached is not None:
+        return set(cached)
+    words_set = set(PersonalWord.objects.filter(user=user).values_list("word", flat=True))
+    cache.set(key, list(words_set), 300)
+    return words_set
 
 
 class CheckView(APIView):
@@ -72,6 +89,8 @@ class SuggestView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
+        from django.core.cache import cache
+
         token = request.query_params.get("token", "")
         language = request.query_params.get("language", "en-US")
         try:
@@ -80,7 +99,12 @@ class SuggestView(APIView):
             return Response({"detail": "bad max"}, status=400)
         if language not in words.VARIANTS or not token:
             return Response({"detail": "token and supported language required"}, status=400)
-        return Response({"suggestions": textscan.suggest(token, language, max_n)})
+        ckey = f"sugg:{language}:{max_n}:{token[:64].lower()}"
+        sugg = cache.get(ckey)
+        if sugg is None:
+            sugg = textscan.suggest(token, language, max_n)
+            cache.set(ckey, sugg, 600)
+        return Response({"suggestions": sugg})
 
 
 def _validate_word(raw: str) -> str:
@@ -108,7 +132,10 @@ class WordsView(APIView):
             w = _validate_word(str(request.data.get("word", "")))
         except serializers.ValidationError as e:
             return Response({"detail": str(e)}, status=400)
+        from django.core.cache import cache
+
         PersonalWord.objects.get_or_create(user=request.user, word=w)
+        cache.delete(_personal_cache_key(request.user))
         from audit.models import log
         log(request, "word_added", w)
         return Response({"word": w}, status=201)
@@ -118,7 +145,10 @@ class WordsView(APIView):
             w = _validate_word(str(request.data.get("word", "")))
         except serializers.ValidationError as e:
             return Response({"detail": str(e)}, status=400)
+        from django.core.cache import cache
+
         PersonalWord.objects.filter(user=request.user, word=w).delete()
+        cache.delete(_personal_cache_key(request.user))
         from audit.models import log
         log(request, "word_removed", w)
         return Response({"ok": True})

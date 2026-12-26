@@ -59,6 +59,10 @@ docker compose -f infra/compose.vps.yaml --env-file .env run --rm migrate
 docker compose -f infra/compose.vps.yaml --env-file .env up -d --build
 ```
 
+## Automatic rollback via deploy script
+
+When you deploy with `bash infra/deploy.sh`, rollback is **automatic** if a build, migration, command (`trap ERR`), or post-deploy health gate fails: the script switches back to the previous commit (`OLD_SHA`) and restores its `compose.vps.yaml` (`docker compose up -d --build --remove-orphans`, which removes `lb`/`redis`/workers cleanly when rolling back to `pre-phase1-stable` without deleting volumes). For rolling back from the `lb`-based compose back to `pre-phase1-stable`, `infra/rollback.sh` is `lb`-aware and uses `manage.py export_rollback_data` (excludes `Job`/`LaneTurn`/`IdempotencyRecord` and strips `Document.source_pdf` so old-code `loaddata` succeeds).
+
 ## Intermediate rollback (stay on Postgres, revert a single Phase 1 commit)
 
 Because Phase 1 commits are incremental, you can revert one bad commit without touching the DB engine:

@@ -803,7 +803,16 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
           setErr('');
           refresh().then((d) => { if (d?.status === 'processing') watch(); });
         }}>Try again</button>
-      </div> : <p role="status">Loading document…</p>}
+      </div> : (
+        <div className="review-skeleton" role="status" aria-busy="true" aria-label="Loading document">
+          <span className="sr-only">Loading document…</span>
+          <span className="skeleton skeleton-line" style={{ width: '35%', height: '1.8rem' }} />
+          <div className="review-skeleton-cols" aria-hidden="true">
+            <span className="skeleton skeleton-block" />
+            <span className="skeleton skeleton-block" />
+          </div>
+        </div>
+      )}
     </Workspace>
   );
   const pages = doc.pages || [];
@@ -945,32 +954,38 @@ export function App() {
     window.location.hash = '';
     setView({ name: 'list' });
   }
+  const viewKey = view.name + (view.name === 'detail' ? ':' + view.id : view.name === 'reset' || view.name === 'verify' ? ':' + view.uid : '');
+  const wrapView = (node: React.ReactNode) => <div key={viewKey} className="app-view-transition">{node}</div>;
   const legal = view.name === 'privacy' ? <Privacy /> :
     view.name === 'terms' ? <Terms /> :
     view.name === 'notfound' ? <NotFound onHome={goHome} /> : null;
-  if (authed === null) return <div className="auth-loading" role="status">Loading…</div>;
-  if (legal) return (
+  if (authed === null) return (
+    <div className="auth-loading" role="status" aria-busy="true">
+      <span className="skeleton skeleton-line" style={{ width: '12rem', display: 'block', margin: '0 auto' }} />
+    </div>
+  );
+  if (legal) return wrapView(
     <div style={wrap}>
       <p><button onClick={goHome}>{authed ? 'Back to documents' : 'Back to log in'}</button></p>
       {legal}
       <FooterNav />
     </div>
   );
-  if (view.name === 'forgot') return <Forgot onBack={goHome} />;
-  if (view.name === 'reset') return (
+  if (view.name === 'forgot') return wrapView(<Forgot onBack={goHome} />);
+  if (view.name === 'reset') return wrapView(
     <Reset key={view.uid + view.token} uid={view.uid} token={view.token}
       onDone={() => { setAuthed(false); goHome(); }} />
   );
-  if (view.name === 'verify') return (
+  if (view.name === 'verify') return wrapView(
     <Verify key={view.uid + view.token} uid={view.uid} token={view.token}
       onDone={goHome} signedIn={authed} />
   );
-  if (!authed) return <Auth onDone={() => { setAuthed(true); goHome(); }} />;
+  if (!authed) return wrapView(<Auth onDone={() => { setAuthed(true); goHome(); }} />);
   const account = { onLogout: quit, onDeleteAccount: deleteAccount };
   if (view.name === 'detail') {
-    return <Detail key={view.id} id={view.id} account={account} uploadNotice={view.uploadNotice} onBack={goHome} />;
+    return wrapView(<Detail key={view.id} id={view.id} account={account} uploadNotice={view.uploadNotice} onBack={goHome} />);
   }
-  return (
+  return wrapView(
     <Workspace {...account}>
       <Documents onOpen={(id, uploadNotice) => setView({ name: 'detail', id, uploadNotice })} />
     </Workspace>

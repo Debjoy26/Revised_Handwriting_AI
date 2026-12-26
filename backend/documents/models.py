@@ -8,6 +8,10 @@ def doc_upload_to(instance: "Document", filename: str) -> str:
     return f"originals/{instance.id}/{filename}"
 
 
+def pdf_upload_to(instance: "Document", filename: str) -> str:
+    return f"source_pdfs/{instance.id}/source.pdf"
+
+
 class Document(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="documents")
@@ -15,6 +19,9 @@ class Document(models.Model):
     kind = models.CharField(max_length=16, choices=[("pdf", "pdf"), ("images", "images")])
     status = models.CharField(max_length=16, default="processing")
     error = models.TextField(blank=True, default="")
+    # Raw PDF stored on upload and rendered into pages asynchronously by the
+    # pdf_ingest job (keeps heavy rendering off web HTTP threads).
+    source_pdf = models.FileField(upload_to=pdf_upload_to, blank=True, null=True)
     created = models.DateTimeField(auto_now_add=True)
 
     def __str__(self) -> str:
@@ -74,6 +81,8 @@ class Job(models.Model):
     payload = models.JSONField(default=dict, blank=True)
     result = models.JSONField(default=dict, blank=True)
     error = models.TextField(blank=True, default="")
+    # Deferred jobs (e.g. circuit breaker cooldown) are not claimed before this time.
+    not_before = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
@@ -93,3 +102,16 @@ class LaneTurn(models.Model):
 
     class Meta:
         unique_together = [("lane", "owner")]
+
+
+class IdempotencyRecord(models.Model):
+    """Durable (owner, Idempotency-Key) response cache for safe POST retries."""
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="idempotency_records")
+    key = models.CharField(max_length=80)
+    request_hash = models.CharField(max_length=64)
+    response_status = models.IntegerField(null=True, blank=True)
+    response_body = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("owner", "key")]
