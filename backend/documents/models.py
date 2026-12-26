@@ -49,3 +49,47 @@ class Page(models.Model):
     class Meta:
         ordering = ["page_no"]
         unique_together = [("document", "page_no")]
+
+
+class Job(models.Model):
+    """Unit of background work, claimed fairly per user in per-lane worker pools.
+
+    Lanes isolate compute types from each other:
+      - "ocr": full-page OCR
+      - "rec": interactive rect OCR / add-missed-region
+      - "llm": LLM re-reads (manual priority=10, background priority=0)
+    Round-robin across users via LaneTurn means one user's 50-page PDF can never
+    starve another user's 1-page job.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="jobs")
+    document = models.ForeignKey(Document, on_delete=models.CASCADE, null=True, blank=True, related_name="jobs")
+    page = models.ForeignKey(Page, on_delete=models.CASCADE, null=True, blank=True, related_name="jobs")
+    lane = models.CharField(max_length=16, db_index=True)
+    kind = models.CharField(max_length=32)
+    priority = models.IntegerField(default=0)
+    status = models.CharField(max_length=16, default="queued", db_index=True)  # queued|running|done|failed
+    rev = models.IntegerField(default=0)  # page prep_rev (OCR) or ocr_rev (LLM) for stale guards + dedupe
+    attempts = models.IntegerField(default=0)
+    payload = models.JSONField(default=dict, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["lane", "status"]),
+            models.Index(fields=["owner", "lane", "status"]),
+        ]
+
+
+class LaneTurn(models.Model):
+    """Per-(lane, user) last-dispatch timestamp powering round-robin fairness."""
+    lane = models.CharField(max_length=16)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name="+")
+    last_at = models.DateTimeField()
+
+    class Meta:
+        unique_together = [("lane", "owner")]

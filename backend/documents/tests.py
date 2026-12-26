@@ -74,14 +74,32 @@ class RegionRereadTest(TestCase):
             page.image.save("page.png", django_files.File(f), save=True)
         self.page = page
 
-    def test_reread_stores_opinion(self):
-        with patch("requests.post", side_effect=mock_reread_ok):
-            r = self.client.post(f"/api/pages/{self.page.id}/regions/0/reread/")
-        self.assertEqual(r.status_code, 200, r.content[:400])
-        body = r.json()
-        self.assertEqual(body["region"]["llmText"], "Hello world 123?")
+    def _submit_and_run(self, url, http_response=None, side_effect=None):
+        from documents.worker import run_jobs_once
+
+        r = self.client.post(url)
+        self.assertEqual(r.status_code, 202, r.content[:400])
+        job_id = r.json()["job_id"]
+        with patch("documents.worker.requests.post", return_value=http_response, side_effect=side_effect) as post:
+            run_jobs_once()
+        jr = self.client.get(f"/api/jobs/{job_id}/")
+        self.assertEqual(jr.status_code, 200)
+        return jr.json(), post
+
+    def test_reread_stores_opinion_async_job(self):
+        body, _ = self._submit_and_run(f"/api/pages/{self.page.id}/regions/0/reread/", http_response=FakeResp(200, {"text": "Hello world 123?", "source": "llm"}))
+        self.assertEqual(body["status"], "done", body)
+        self.assertEqual(body["result"]["region"]["llmText"], "Hello world 123?")
+        self.assertEqual(body["position"], 0)
         self.page.refresh_from_db()
         self.assertEqual(self.page.regions[0]["llmText"], "Hello world 123?")
+        self.assertEqual(self.page.regions[0]["text"], "Hello world 123")  # raw region text unchanged
+
+    def test_reread_web_post_does_no_model_work_inline(self):
+        with patch("documents.worker.requests.post") as post:
+            r = self.client.post(f"/api/pages/{self.page.id}/regions/0/reread/")
+        self.assertEqual(r.status_code, 202)
+        post.assert_not_called()  # HTTP request returns instantly; worker does compute
 
     def test_reread_with_no_regions_404(self):
         self.page.regions = []
@@ -96,10 +114,11 @@ class RegionRereadTest(TestCase):
             {"polygon": [[0, 60], [50, 60], [50, 80], [0, 80]], "text": "the third line", "llmText": "keep me"},
         ]
         self.page.save(update_fields=["regions"])
-        with patch("requests.post", return_value=FakeResp(200, {"text": "the SECOND line", "source": "llm"})) as post:
-            r = self.client.post(f"/api/pages/{self.page.id}/regions/1/reread/")
-        self.assertEqual(r.status_code, 200, r.content[:400])
-        # Only the requested region was cropped/sent (before/after context is neighbors).
+        body, post = self._submit_and_run(
+            f"/api/pages/{self.page.id}/regions/1/reread/",
+            http_response=FakeResp(200, {"text": "the SECOND line", "source": "llm"}),
+        )
+        self.assertEqual(body["status"], "done")
         _, kw = post.call_args
         self.assertEqual(kw["data"]["before"], "the first line")
         self.assertEqual(kw["data"]["after"], "the third line")
@@ -136,19 +155,35 @@ class RegionRereadTest(TestCase):
         self.assertEqual(self.page.regions[1]["llmText"], "opinion one")
         self.assertIsNone(store_region_llm(self.page.id, 5, "x", "llm"))
 
-    def test_auto_llm_pass_on_by_default(self):
+    def test_auto_llm_jobs_enqueued_low_priority_and_manual_upgrades(self):
         import os
         from documents import worker
 
+        self.page.regions = [
+            {"polygon": [[0, 0], [50, 0], [50, 20], [0, 20]], "text": "short"},
+            {"polygon": [[0, 30], [50, 30], [50, 50], [0, 50]], "text": "has opinion", "llmText": "keep"},
+            {"polygon": [[0, 60], [50, 60], [50, 80], [0, 80]], "text": "x"},
+        ]
+        self.page.save(update_fields=["regions"])
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("NBAI_AUTO_LLM_PASS", None)
-            with patch("documents.worker.threading.Thread") as th:
-                worker._spawn_llm_pass(self.page.id, 0)
-                th.assert_called_once()
+            jobs = worker.enqueue_auto_llm_jobs(self.page)
+            self.assertEqual(len(jobs), 1)  # only meaningful region without llmText
+            self.assertEqual(jobs[0].lane, "llm")
+            self.assertEqual(jobs[0].priority, 0)
+            self.assertTrue(jobs[0].payload["auto"])
+            self.assertEqual(jobs[0].payload["idx"], 0)
+
+            # Manual click upgrades the existing queued auto job (no duplicate).
+            r = self.client.post(f"/api/pages/{self.page.id}/regions/0/reread/")
+            self.assertEqual(r.status_code, 202)
+            self.assertEqual(r.json()["job_id"], str(jobs[0].id))
+            jobs[0].refresh_from_db()
+            self.assertEqual(jobs[0].priority, 10)
+            self.assertFalse(jobs[0].payload["auto"])
+
             os.environ["NBAI_AUTO_LLM_PASS"] = "0"
-            with patch("documents.worker.threading.Thread") as th:
-                worker._spawn_llm_pass(self.page.id, 0)
-                th.assert_not_called()
+            self.assertEqual(worker.enqueue_auto_llm_jobs(self.page), [])
 
     def _set_three_lines(self):
         self.page.regions = [
@@ -160,13 +195,26 @@ class RegionRereadTest(TestCase):
         self.page.edited_text = self.page.raw_text
         self.page.save(update_fields=["regions", "raw_text", "edited_text"])
 
+    def _submit_add_and_run(self, payload, resp=None, side_effect=None):
+        from documents.worker import run_jobs_once
+
+        r = self.client.post(f"/api/pages/{self.page.id}/regions/add/", payload, content_type="application/json")
+        self.assertEqual(r.status_code, 202, r.content[:400])
+        job_id = r.json()["job_id"]
+        with patch("documents.worker.requests.post", return_value=resp, side_effect=side_effect) as post:
+            run_jobs_once(lanes=["rec"])
+        jr = self.client.get(f"/api/jobs/{job_id}/")
+        self.assertEqual(jr.status_code, 200)
+        self.assertEqual(jr.json()["status"], "done", jr.json())
+        return jr.json()["result"], post
+
     def test_add_missed_line_keeps_rest_of_page_and_is_full_region(self):
         self._set_three_lines()
-        with patch("requests.post", return_value=FakeResp(200, {"rawText": "missed middle", "score": 0.91, "outcome": "recognized"})) as post:
-            r = self.client.post(f"/api/pages/{self.page.id}/regions/add/", {"rect": [0, 22, 200, 38], "kind": "line"}, content_type="application/json")
-        self.assertEqual(r.status_code, 200, r.content[:400])
+        body, post = self._submit_add_and_run(
+            {"rect": [0, 22, 200, 38], "kind": "line"},
+            resp=FakeResp(200, {"rawText": "missed middle", "score": 0.91, "outcome": "recognized"}),
+        )
         self.assertTrue(post.call_args.args[0].endswith("/ocr-line"))  # recognizer-only, no detector
-        body = r.json()
         self.assertEqual(body["index"], 1)
         self.assertEqual(body["count"], 1)
         self.assertEqual(len(body["regions"]), 4)
@@ -175,18 +223,19 @@ class RegionRereadTest(TestCase):
         self.assertEqual(self.page.raw_text, "Can ave\ndo something\nCan you")  # raw OCR immutable
         self.assertTrue(self.page.regions[1]["manual"])
         self.assertEqual(self.page.regions[1]["text"], "missed middle")
-        # Existing regions untouched.
         self.assertEqual(self.page.regions[0]["text"], "Can ave")
         self.assertEqual(self.page.regions[2]["text"], "do something")
         self.assertEqual(self.page.regions[3]["text"], "Can you")
 
-        # Added region supports thumbnail crop AND LLM re-read like any detected region.
+        # Added region supports thumbnail crop AND async LLM re-read like any detected region.
         rc = self.client.get(f"/api/pages/{self.page.id}/regions/1/crop/")
         self.assertEqual(rc.status_code, 200)
-        with patch("requests.post", return_value=FakeResp(200, {"text": "missed line", "source": "llm"})):
-            rr = self.client.post(f"/api/pages/{self.page.id}/regions/1/reread/")
-        self.assertEqual(rr.status_code, 200, rr.content[:400])
-        self.assertEqual(rr.json()["region"]["llmText"], "missed line")
+        llm_body, _ = self._submit_and_run(
+            f"/api/pages/{self.page.id}/regions/1/reread/",
+            http_response=FakeResp(200, {"text": "missed line", "source": "llm"}),
+        )
+        self.assertEqual(llm_body["status"], "done", llm_body)
+        self.assertEqual(llm_body["result"]["region"]["llmText"], "missed line")
 
     def test_add_on_no_text_page_builds_transcript(self):
         self.page.regions = []
@@ -194,11 +243,12 @@ class RegionRereadTest(TestCase):
         self.page.edited_text = ""
         self.page.status = "no_text"
         self.page.save(update_fields=["regions", "raw_text", "edited_text", "status"])
-        with patch("requests.post", return_value=FakeResp(200, {"rawText": "First handwritten line", "score": 0.85})):
-            r = self.client.post(f"/api/pages/{self.page.id}/regions/add/", {"rect": [10, 10, 500, 60], "kind": "line"}, content_type="application/json")
-        self.assertEqual(r.status_code, 200, r.content[:400])
-        self.assertEqual(r.json()["edited_text"], "First handwritten line")
-        self.assertEqual(len(r.json()["regions"]), 1)
+        body, _ = self._submit_add_and_run(
+            {"rect": [10, 10, 500, 60], "kind": "line"},
+            resp=FakeResp(200, {"rawText": "First handwritten line", "score": 0.85}),
+        )
+        self.assertEqual(body["edited_text"], "First handwritten line")
+        self.assertEqual(len(body["regions"]), 1)
 
     def test_selection_falls_back_to_recognizer_when_detector_misses(self):
         self._set_three_lines()
@@ -208,12 +258,8 @@ class RegionRereadTest(TestCase):
                 return FakeResp(200, {"outcome": "no_text", "rawText": "", "regions": []})
             return FakeResp(200, {"rawText": "Debjoy", "score": 0.184, "outcome": "recognized"})
 
-        with patch("requests.post", side_effect=route_post):
-            r = self.client.post(f"/api/pages/{self.page.id}/regions/add/", {"rect": [0, 105, 200, 140], "kind": "selection"}, content_type="application/json")
-        self.assertEqual(r.status_code, 200, r.content[:400])
-        body = r.json()
+        body, _ = self._submit_add_and_run({"rect": [0, 105, 200, 140], "kind": "selection"}, side_effect=route_post)
         self.assertEqual(body["count"], 1)
-        # Appended at bottom in reading order, kept even with low recScore 0.184.
         self.assertEqual(body["regions"][-1]["text"], "Debjoy")
         self.assertAlmostEqual(body["regions"][-1]["recScore"], 0.184)
         self.assertEqual(body["edited_text"], "Can ave\ndo something\nCan you\nDebjoy")
@@ -426,12 +472,17 @@ class WorkerFlowTest(TestCase):
         pg = body["pages"][0]
         box = pg["regions"][0]["box"]
         abc = FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})
-        with patch("requests.post", return_value=abc):
+        with patch("documents.worker.requests.post", return_value=abc):
+            from documents.worker import run_jobs_once
+
             r = self.client.post(f"/api/pages/{pg['id']}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json")
-            self.assertEqual(r.status_code, 200)
-            self.assertEqual(r.json()["text"], "abc")
+            self.assertEqual(r.status_code, 202)
+            run_jobs_once(lanes=["rec"])
+            jr = self.client.get(f"/api/jobs/{r.json()['job_id']}/")
+            self.assertEqual(jr.json()["status"], "done")
+            self.assertEqual(jr.json()["result"]["text"], "abc")
             r = self.client.post(f"/api/pages/{pg['id']}/recognize/", {"kind": "line", "rect": box}, content_type="application/json")
-            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.status_code, 202)
         with patch("requests.get") as get:
             get.return_value = FakeResp(200, {"identity": "engine-test"})
             self.assertEqual(self.client.get("/api/identity/").json()["identity"], "engine-test")
@@ -539,9 +590,8 @@ class OcrQuotaTest(TestCase):
     def test_shared_budget_and_retry_after(self):
         doc_id = self._upload()  # OCR op 1
         pg_id, box = self._page_box(doc_id)
-        with patch("requests.post", return_value=FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})):
-            r = self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json")
-        self.assertEqual(r.status_code, 200)  # OCR op 2: budget spent
+        r = self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json")
+        self.assertEqual(r.status_code, 202)  # OCR op 2: budget spent at enqueue
         with patch("requests.post", return_value=FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})):
             r = self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "line", "rect": box}, content_type="application/json")
         self.assertEqual(r.status_code, 429)
@@ -593,10 +643,185 @@ class OcrQuotaTest(TestCase):
     def test_reads_never_throttled(self):
         doc_id = self._upload()
         pg_id, box = self._page_box(doc_id)
-        with patch("requests.post", return_value=FakeResp(200, {"outcome": "recognized", "rawText": "abc", "regions": []})):
-            self.assertEqual(self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json").status_code, 200)
+        r = self.client.post(f"/api/pages/{pg_id}/recognize/", {"kind": "selection", "rect": box}, content_type="application/json")
+        self.assertEqual(r.status_code, 202)
+        job_id = r.json()["job_id"]
         # budget spent (upload + recognize); reads still pass: polling must stay cheap
+        self.assertEqual(self.client.get(f"/api/jobs/{job_id}/").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/jobs/{job_id}/").status_code, 200)
         self.assertEqual(self.client.get(f"/api/documents/{doc_id}/").status_code, 200)
         self.assertEqual(self.client.get(f"/api/documents/{doc_id}/eval/").status_code, 200)
         self.assertEqual(self.client.get("/api/identity/").status_code, 200)
+
+
+class JobQueueFairnessTest(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        from documents.models import Document, Page
+
+        self.alice = User.objects.create_user(username="alice_q", password="correct-horse-12")
+        self.bob = User.objects.create_user(username="bob_q", password="correct-horse-12")
+        self.doc_a = Document.objects.create(owner=self.alice, filename="a.png", kind="image", status="processing")
+        self.page_a = Page.objects.create(document=self.doc_a, page_no=1, status="queued")
+        self.doc_b = Document.objects.create(owner=self.bob, filename="b.png", kind="image", status="processing")
+        self.page_b = Page.objects.create(document=self.doc_b, page_no=1, status="queued")
+        with open(PRINT, "rb") as f:
+            self.page_a.image.save("a.png", django_files.File(f), save=True)
+        with open(PRINT, "rb") as f:
+            self.page_b.image.save("b.png", django_files.File(f), save=True)
+
+    def _q(self, owner, lane="ocr", kind="ocr_page", prio=0, page=None):
+        from documents.jobs import enqueue_job
+
+        j, _ = enqueue_job(kind=kind, lane=lane, owner=owner, page=page, priority=prio, dedupe=False)
+        return j
+
+    def test_round_robin_one_user_batch_never_blocks_other_user(self):
+        from documents.jobs import claim_next_job
+
+        for _ in range(6):
+            self._q(self.alice)
+        b_job = self._q(self.bob)
+
+        c1 = claim_next_job(["ocr"])
+        c2 = claim_next_job(["ocr"])
+        self.assertEqual(c1.owner_id, self.alice.pk)
+        self.assertEqual(c2.pk, b_job.pk)  # Bob's job runs 2nd, NOT 7th!
+
+    def test_soft_cap_and_work_conserving_when_alone(self):
+        from documents.jobs import cap_for_lane, claim_next_job
+        from documents.models import Job
+
+        cap = cap_for_lane("ocr")
+        for _ in range(cap + 3):
+            self._q(self.alice)
+        claimed = [claim_next_job(["ocr"]) for _ in range(cap)]
+        self.assertTrue(all(c is not None for c in claimed))
+
+        b_job = self._q(self.bob)
+        cb = claim_next_job(["ocr"])
+        self.assertEqual(cb.pk, b_job.pk)
+
+        Job.objects.filter(pk=cb.pk).update(status="done")
+        extra = claim_next_job(["ocr"])
+        self.assertIsNotNone(extra)
+        self.assertEqual(extra.owner_id, self.alice.pk)  # work-conserving when nobody else waits
+
+    def test_manual_priority_beats_background_auto(self):
+        from documents.jobs import claim_next_job
+
+        auto = self._q(self.alice, lane="llm", kind="region_reread", prio=0)
+        manual = self._q(self.bob, lane="llm", kind="region_reread", prio=10)
+        first = claim_next_job(["llm"])
+        self.assertEqual(first.pk, manual.pk)
+        self.assertNotEqual(first.pk, auto.pk)
+
+    def test_stale_lease_reclaimed_and_exhausted_fails(self):
+        import datetime
+        from django.utils import timezone
+        from documents.jobs import LEASE_SECONDS, MAX_ATTEMPTS, requeue_stale
+        from documents.models import Job
+
+        j1 = self._q(self.alice)
+        Job.objects.filter(pk=j1.pk).update(
+            status="running", attempts=1, started_at=timezone.now() - datetime.timedelta(seconds=LEASE_SECONDS + 10)
+        )
+        j2 = self._q(self.bob)
+        Job.objects.filter(pk=j2.pk).update(
+            status="running", attempts=MAX_ATTEMPTS, started_at=timezone.now() - datetime.timedelta(seconds=LEASE_SECONDS + 10)
+        )
+        requeue_stale(["ocr"])
+        j1.refresh_from_db()
+        j2.refresh_from_db()
+        self.assertEqual(j1.status, "queued")
+        self.assertIsNone(j1.started_at)
+        self.assertEqual(j2.status, "failed")
+        self.assertIsNotNone(j2.finished_at)
+
+    def test_job_status_owner_scoped(self):
+        self.client.force_login(self.alice)
+        j = self._q(self.alice)
+        self.assertEqual(self.client.get(f"/api/jobs/{j.id}/").status_code, 200)
+        self.client.force_login(self.bob)
+        self.assertEqual(self.client.get(f"/api/jobs/{j.id}/").status_code, 404)
+
+    def test_enqueue_document_threadfree_dedupe_and_run(self):
+        from documents import worker
+        from documents.models import Job
+
+        with patch("threading.Thread") as th:
+            jobs1 = worker.enqueue_document(self.doc_a.pk)
+            jobs2 = worker.enqueue_document(self.doc_a.pk)
+        th.assert_not_called()
+        self.assertEqual(len(jobs1), 1)
+        self.assertEqual(len(jobs2), 1)
+        self.assertEqual(jobs1[0].pk, jobs2[0].pk)
+        self.assertEqual(Job.objects.filter(lane="ocr").count(), 1)
+
+        with patch("documents.worker.requests.post", side_effect=mock_ocr_ok):
+            worker.run_jobs_once(lanes=["ocr"])
+        self.doc_a.refresh_from_db()
+        self.page_a.refresh_from_db()
+        self.assertEqual(self.doc_a.status, "ready")
+        self.assertEqual(self.page_a.status, "recognized")
+        self.assertEqual(self.page_a.raw_text, "Hello world 123")
+
+    def test_ocr_transient_retry_and_exhaustion_never_stuck(self):
+        import requests as req_lib
+        from documents import worker
+        from documents.models import Job
+
+        worker.enqueue_document(self.doc_a.pk)
+        with patch("documents.worker.requests.post", side_effect=[req_lib.ConnectionError("boom"), FakeResp(200, OCR_OK)]):
+            worker.run_jobs_once(lanes=["ocr"])
+        self.page_a.refresh_from_db()
+        self.assertEqual(self.page_a.status, "recognized")
+        j = Job.objects.filter(lane="ocr", page=self.page_a).first()
+        self.assertEqual(j.status, "done")
+        self.assertEqual(j.attempts, 2)
+
+        worker.enqueue_document(self.doc_b.pk)
+        with patch("documents.worker.requests.post", side_effect=req_lib.ConnectionError("down")):
+            worker.run_jobs_once(lanes=["ocr"])
+        self.page_b.refresh_from_db()
+        self.doc_b.refresh_from_db()
+        self.assertEqual(self.page_b.status, "failed")
+        self.assertEqual(self.doc_b.status, "failed")
+        self.assertFalse(Job.objects.filter(page=self.page_b, status__in=("queued", "running")).exists())
+
+    def test_runworker_command_once(self):
+        from django.core.management import call_command
+
+        self._q(self.alice, lane="rec", kind="recognize_rect", prio=20)
+        out = io.StringIO()
+        call_command("runworker", lanes="rec", once=True, stdout=out)
+        self.assertIn("processed", out.getvalue())
+
+    def test_rollback_export_excludes_phase1_tables(self):
+        import json
+        import tempfile
+        from django.core.management import call_command
+        from documents.models import Job, LaneTurn
+
+        job_label = Job._meta.label_lower
+        turn_label = LaneTurn._meta.label_lower
+        self._q(self.alice)
+        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+            path = tf.name
+        try:
+            call_command(
+                "dumpdata", "--exclude", job_label, "--exclude", turn_label,
+                "--exclude", "contenttypes", "--exclude", "auth.permission", "--exclude", "sessions.session",
+                format="json", output=path,
+            )
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        finally:
+            import os
+            os.unlink(path)
+        models_present = {row["model"] for row in data}
+        self.assertIn("documents.page", models_present)
+        self.assertNotIn(job_label, models_present)
+        self.assertNotIn(turn_label, models_present)
 

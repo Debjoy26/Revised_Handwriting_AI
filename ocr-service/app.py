@@ -31,8 +31,10 @@ def health():
 
 
 @app.post("/ocr")
-async def ocr(image: UploadFile = File(...)):
-    data = await image.read()
+def ocr(image: UploadFile = File(...)):
+    # Sync `def` -> runs in FastAPI's threadpool so heavy CPU inference never
+    # blocks uvicorn's event loop (health checks & other users stay responsive).
+    data = image.file.read()
     if not data:
         raise HTTPException(status_code=400, detail="empty_image")
     ctype = (image.content_type or "").lower()
@@ -62,9 +64,9 @@ async def ocr(image: UploadFile = File(...)):
 
 
 @app.post("/ocr-line")
-async def ocr_line(image: UploadFile = File(...)):
+def ocr_line(image: UploadFile = File(...)):
     """Recognizer-only on an image that is already a single text-line crop."""
-    data = await image.read()
+    data = image.file.read()
     if not data:
         raise HTTPException(status_code=400, detail="empty_image")
     try:
@@ -83,12 +85,12 @@ async def ocr_line(image: UploadFile = File(...)):
 
 
 @app.post("/ocr-reread")
-async def ocr_reread(image: UploadFile = File(...), before: str = Form(""), after: str = Form("")):
+def ocr_reread(image: UploadFile = File(...), before: str = Form(""), after: str = Form("")):
     """On-demand LLM/TrOCR re-read of one already-cropped region (L5/L6 lanes).
 
     Prefers the LLM (sentence-context opinion); falls back to TrOCR. 503 when
     neither lane is enabled."""
-    data = await image.read()
+    data = image.file.read()
     if not data:
         raise HTTPException(status_code=400, detail="empty_image")
     try:
