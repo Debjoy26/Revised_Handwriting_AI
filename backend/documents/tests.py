@@ -150,6 +150,74 @@ class RegionRereadTest(TestCase):
                 worker._spawn_llm_pass(self.page.id, 0)
                 th.assert_not_called()
 
+    def _set_three_lines(self):
+        self.page.regions = [
+            {"polygon": [[0, 0], [200, 0], [200, 20], [0, 20]], "box": [0, 0, 200, 20], "text": "Can ave"},
+            {"polygon": [[0, 40], [200, 40], [200, 60], [0, 60]], "box": [0, 40, 200, 60], "text": "do something"},
+            {"polygon": [[0, 80], [200, 80], [200, 100], [0, 100]], "box": [0, 80, 200, 100], "text": "Can you"},
+        ]
+        self.page.raw_text = "Can ave\ndo something\nCan you"
+        self.page.edited_text = self.page.raw_text
+        self.page.save(update_fields=["regions", "raw_text", "edited_text"])
+
+    def test_add_missed_line_keeps_rest_of_page_and_is_full_region(self):
+        self._set_three_lines()
+        with patch("requests.post", return_value=FakeResp(200, {"rawText": "missed middle", "score": 0.91, "outcome": "recognized"})) as post:
+            r = self.client.post(f"/api/pages/{self.page.id}/regions/add/", {"rect": [0, 22, 200, 38], "kind": "line"}, content_type="application/json")
+        self.assertEqual(r.status_code, 200, r.content[:400])
+        self.assertTrue(post.call_args.args[0].endswith("/ocr-line"))  # recognizer-only, no detector
+        body = r.json()
+        self.assertEqual(body["index"], 1)
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(len(body["regions"]), 4)
+        self.assertEqual(body["edited_text"], "Can ave\nmissed middle\ndo something\nCan you")
+        self.page.refresh_from_db()
+        self.assertEqual(self.page.raw_text, "Can ave\ndo something\nCan you")  # raw OCR immutable
+        self.assertTrue(self.page.regions[1]["manual"])
+        self.assertEqual(self.page.regions[1]["text"], "missed middle")
+        # Existing regions untouched.
+        self.assertEqual(self.page.regions[0]["text"], "Can ave")
+        self.assertEqual(self.page.regions[2]["text"], "do something")
+        self.assertEqual(self.page.regions[3]["text"], "Can you")
+
+        # Added region supports thumbnail crop AND LLM re-read like any detected region.
+        rc = self.client.get(f"/api/pages/{self.page.id}/regions/1/crop/")
+        self.assertEqual(rc.status_code, 200)
+        with patch("requests.post", return_value=FakeResp(200, {"text": "missed line", "source": "llm"})):
+            rr = self.client.post(f"/api/pages/{self.page.id}/regions/1/reread/")
+        self.assertEqual(rr.status_code, 200, rr.content[:400])
+        self.assertEqual(rr.json()["region"]["llmText"], "missed line")
+
+    def test_add_on_no_text_page_builds_transcript(self):
+        self.page.regions = []
+        self.page.raw_text = ""
+        self.page.edited_text = ""
+        self.page.status = "no_text"
+        self.page.save(update_fields=["regions", "raw_text", "edited_text", "status"])
+        with patch("requests.post", return_value=FakeResp(200, {"rawText": "First handwritten line", "score": 0.85})):
+            r = self.client.post(f"/api/pages/{self.page.id}/regions/add/", {"rect": [10, 10, 500, 60], "kind": "line"}, content_type="application/json")
+        self.assertEqual(r.status_code, 200, r.content[:400])
+        self.assertEqual(r.json()["edited_text"], "First handwritten line")
+        self.assertEqual(len(r.json()["regions"]), 1)
+
+    def test_selection_falls_back_to_recognizer_when_detector_misses(self):
+        self._set_three_lines()
+
+        def route_post(url, *a, **k):
+            if url.endswith("/ocr"):
+                return FakeResp(200, {"outcome": "no_text", "rawText": "", "regions": []})
+            return FakeResp(200, {"rawText": "Debjoy", "score": 0.184, "outcome": "recognized"})
+
+        with patch("requests.post", side_effect=route_post):
+            r = self.client.post(f"/api/pages/{self.page.id}/regions/add/", {"rect": [0, 105, 200, 140], "kind": "selection"}, content_type="application/json")
+        self.assertEqual(r.status_code, 200, r.content[:400])
+        body = r.json()
+        self.assertEqual(body["count"], 1)
+        # Appended at bottom in reading order, kept even with low recScore 0.184.
+        self.assertEqual(body["regions"][-1]["text"], "Debjoy")
+        self.assertAlmostEqual(body["regions"][-1]["recScore"], 0.184)
+        self.assertEqual(body["edited_text"], "Can ave\ndo something\nCan you\nDebjoy")
+
 
 class UploadTest(TestCase):
     def setUp(self):
@@ -531,3 +599,4 @@ class OcrQuotaTest(TestCase):
         self.assertEqual(self.client.get(f"/api/documents/{doc_id}/").status_code, 200)
         self.assertEqual(self.client.get(f"/api/documents/{doc_id}/eval/").status_code, 200)
         self.assertEqual(self.client.get("/api/identity/").status_code, 200)
+

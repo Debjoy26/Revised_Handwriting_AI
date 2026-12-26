@@ -164,11 +164,18 @@ export const movePage = (docId: string, pageId: string, direction: 'up' | 'down'
 export const recognizeRect = (id: string, kind: 'selection' | 'line', rect: number[]) =>
   mut('/api/pages/' + encodeURIComponent(id) + '/recognize/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, rect }) });
 
-export const regionCropUrl = (id: string, idx: number) =>
-  API_BASE + '/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/crop/';
+export const regionCropUrl = (id: string, idx: number, rev = 0) =>
+  API_BASE + '/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/crop/?r=' + rev;
 
 export const regionReread = (id: string, idx: number) =>
   mut('/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/reread/', { method: 'POST' });
+
+export const addPageRegion = (id: string, rect: number[], kind: 'line' | 'selection', caret?: number) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/regions/add/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rect, kind, caret }),
+  });
 
 export const getIdentity = () => get('/api/identity/');
 

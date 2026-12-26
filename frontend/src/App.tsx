@@ -53,28 +53,28 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   const [allProgress, setAllProgress] = useState<string | null>(null);
   const [rereadingAll, setRereadingAll] = useState(false);
   const [nat, setNat] = useState({ w: 0, h: 0 });
-  const [regionPatches, setRegionPatches] = useState<Record<number, any>>({});
+  const [localRegions, setLocalRegions] = useState<any[]>(page.regions || []);
+  const [cropRev, setCropRev] = useState(0);
+  const [addingRegion, setAddingRegion] = useState(false);
   const imgRef = React.useRef<HTMLImageElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
   const prep = page.prep || {};
-  const baseRegions: any[] = page.regions || [];
-  // Only regions explicitly re-read in this session get local overrides; other
-  // regions are never quietly modified on screen by background activity.
-  const regions: any[] = baseRegions.map((r, i) => (regionPatches[i] ? { ...r, ...regionPatches[i] } : r));
+  const baseRegions: any[] = localRegions;
+  const regions: any[] = localRegions;
+  useEffect(() => {
+    setLocalRegions(page.regions || []);
+  }, [page.regions]);
   const textRef = React.useRef(text);
   const spansRef = React.useRef<Span[]>(computeRegionSpans(text, baseRegions.map((r) => String(r?.text || ''))));
   useEffect(() => {
     if (!dirty) {
       const next = page.edited_text || '';
-      spansRef.current = computeRegionSpans(next, baseRegions.map((r) => String(r?.text || '')));
+      spansRef.current = computeRegionSpans(next, (page.regions || []).map((r: any) => String(r?.text || '')));
       textRef.current = next;
       setText(next);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page.edited_text, page.id, page.raw_text]);
-  useEffect(() => {
-    setRegionPatches({});
-  }, [page.id, page.raw_text]);
   useEffect(() => {
     setFine(Number(prep.fineDegrees || 0));
     setSelIdx(null);
@@ -204,7 +204,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
         setAllProgress(`Re-reading region ${i + 1} of ${regions.length}…`);
         try {
           const res = await api.regionReread(page.id, i);
-          if (res?.region) setRegionPatches((prev) => ({ ...prev, [i]: res.region }));
+          if (res?.region) setLocalRegions((prev) => prev.map((r, j) => (j === i ? { ...r, ...res.region } : r)));
         } catch (e: any) {
           setErr(String(e.message || e));
         }
@@ -279,7 +279,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   }
   async function recognize(kind: 'selection' | 'line') {
     const r = dragRect();
-    if (!r) { setErr('drag a rectangle on the image first (Crop mode)'); return; }
+    if (!r) { setErr('drag a rectangle on the image first (Select area)'); return; }
     setErr('');
     setSelResult(null);
     try {
@@ -288,6 +288,53 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       setSelResult({ kind, ...out, ms: Math.round(performance.now() - t0) });
     } catch (e: any) {
       setErr(e.message);
+    }
+  }
+  /** Recover OCR-missed handwriting WITHOUT cropping the page:
+   * adds real region(s) in spatial reading order and inserts text at the
+   * matching reading-order position in the transcript (saved server-side). */
+  async function addMissed(kind: 'line' | 'selection') {
+    const r = dragRect();
+    if (!r) { setErr('Drag a rectangle around the missed line first (Select area).'); return; }
+    setAddingRegion(true);
+    setErr('');
+    try {
+      const caret = areaRef.current ? areaRef.current.selectionStart : undefined;
+      const out = await api.addPageRegion(page.id, r, kind, caret);
+      const regs = out.regions || [];
+      const nextText = out.edited_text || '';
+      setLocalRegions(regs);
+      spansRef.current = computeRegionSpans(nextText, regs.map((x: any) => String(x?.text || '')));
+      textRef.current = nextText;
+      setText(nextText);
+      setSaved(true);
+      onDirty(page.id, false);
+      setTextRev((v) => v + 1);
+      setCropRev((v) => v + 1);
+      setDrag(null);
+      setCropMode(false);
+      setSelResult(null);
+      if (out.index !== null && out.index !== undefined) setSelIdx(out.index);
+      const addedText = out.indices?.length ? String(regs[out.indices[0]]?.text || '') : '';
+      if (!addedText.trim()) {
+        setErr('OCR found no text in that box. It was added as an empty region — click "Re-read with AI" on it, or draw a tighter box around the line and use "Add missed line".');
+      }
+      onPages(); // sync document-level combined/export state
+    } catch (e: any) {
+      setErr(String(e.message || e));
+    } finally {
+      setAddingRegion(false);
+    }
+  }
+  async function showFullPage() {
+    setErr('');
+    try {
+      await api.updatePrep(page.id, { crop: null, quarterTurnsCw: Number(prep.quarterTurnsCw || 0), fineDegrees: Number(prep.fineDegrees || 0) });
+      setSelIdx(null);
+      setDrag(null);
+      onPrep();
+    } catch (e: any) {
+      if (!String(e.message).includes('409')) setErr(e.message);
     }
   }
   async function moveDir(dir: 'up' | 'down') {
@@ -387,16 +434,44 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
             <button type="button" className="workspace-button" onClick={() => turn(3)}>Rotate left</button>
             <button type="button" className="workspace-button" onClick={() => turn(1)}>Rotate right</button>
             <button type="button" className="workspace-button" aria-pressed={cropMode}
-              onClick={() => { setCropMode(!cropMode); setDrag(null); }}>{cropMode ? 'Cancel selection' : 'Select area'}</button>
+              onClick={() => { setCropMode(!cropMode); setDrag(null); setSelResult(null); }}>{cropMode ? 'Cancel selection' : 'Select area / add missed region'}</button>
+            {prep.crop && (
+              <button type="button" className="workspace-button workspace-primary" onClick={showFullPage}>Show full page (undo crop)</button>
+            )}
           </div>
+          {prep.crop && (
+            <p className="workspace-alert is-warning" role="status">
+              This page is cropped to a rectangle — the rest of the page is currently excluded. Click <b>Show full page (undo crop)</b> to bring back the whole page (keeps your saved transcript edits).
+            </p>
+          )}
+          {regions.length === 0 && !cropMode && !['queued', 'processing'].includes(page.status) && (
+            <p className="workspace-alert is-warning" role="status">
+              No regions were detected on this page. Click <b>Select area / add missed region</b>, draw a box around a handwritten line, then click <b>Add missed line</b> — it reads that box directly with the recognizer and adds it without cropping the rest of the page.
+            </p>
+          )}
           {cropMode && (
             <div className="review-inset">
-              <p>{nat.w === 0 ? 'Loading the working image…' : 'Drag over the area to crop or recognize.'}</p>
+              <p><b>Recover missed handwriting (keeps the whole page):</b> {nat.w === 0 ? 'Loading the working image…' : 'Draw a box around the missed line or area.'}</p>
               <div className="workspace-actions">
-                <button type="button" className="workspace-button" onClick={applyCrop} disabled={!dragRect()}>Crop to area</button>
-                <button type="button" className="workspace-button" onClick={() => recognize('selection')} disabled={!dragRect()}>Recognize area</button>
-                <button type="button" className="workspace-button" onClick={() => recognize('line')} disabled={!dragRect()}>Recognize line</button>
+                <button type="button" className="workspace-button workspace-primary" onClick={() => addMissed('line')} disabled={!dragRect() || addingRegion}>
+                  {addingRegion ? 'Reading & adding…' : 'Add missed line (recognizer-only)'}
+                </button>
+                <button type="button" className="workspace-button" onClick={() => addMissed('selection')} disabled={!dragRect() || addingRegion}>
+                  Add area to regions
+                </button>
               </div>
+              <p className="review-word-skip">
+                Adds real region(s) in reading order and inserts their text at the exact matching spot in the transcript — existing regions and text are kept. You can then Re-read with AI or check spelling on them. (These save into your transcript immediately.)
+              </p>
+              <details className="review-disclosure">
+                <summary>Other area tools (preview only or full-page crop)</summary>
+                <div className="workspace-actions">
+                  <button type="button" className="workspace-button workspace-quiet" onClick={() => recognize('selection')} disabled={!dragRect() || addingRegion}>Preview area OCR</button>
+                  <button type="button" className="workspace-button workspace-quiet" onClick={() => recognize('line')} disabled={!dragRect() || addingRegion}>Preview line OCR</button>
+                  <button type="button" className="workspace-button workspace-quiet" onClick={applyCrop} disabled={!dragRect() || addingRegion}>Crop whole page to area</button>
+                </div>
+                <p className="review-word-skip"><b>Crop whole page to area</b> replaces the working image with ONLY that box and re-runs OCR on it — the rest of the page's regions are removed (use Show full page to undo).</p>
+              </details>
             </div>
           )}
           <details className="review-disclosure">
@@ -423,7 +498,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                 {regions.map((rg: any, i: number) => (
                   <li key={i}>
                     <button type="button" className="workspace-button" aria-pressed={i === selIdx} onClick={() => setSelIdx(i)}>
-                      #{i + 1} {String(rg.text).slice(0, 40) || '(empty)'}
+                      #{i + 1} {String(rg.text).slice(0, 40) || '(empty)'}{rg.manual ? ' · added' : ''}
                     </button>
                   </li>
                 ))}
@@ -434,8 +509,9 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
             <div className="review-inset">
               <h4>Region {Number(selIdx) + 1}</h4>
               <p>Detection {Number(sel.detScore).toFixed(3)} · Recognition {Number(sel.recScore).toFixed(3)}</p>
-              <img className="review-crop" src={api.regionCropUrl(page.id, Number(selIdx))}
+              <img className="review-crop" src={api.regionCropUrl(page.id, Number(selIdx), rev + cropRev)}
                 alt={`Recognizer crop of region ${Number(selIdx) + 1}`} />
+              {sel.manual && <p className="review-word-skip">Manually added region</p>}
               <div className="workspace-actions">
                 <button type="button" className="workspace-button workspace-quiet" disabled={rereading}
                   onClick={async () => {
@@ -445,7 +521,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                     try {
                       const res = await api.regionReread(page.id, target);
                       // Update ONLY the region the user asked to re-read.
-                      if (res?.region) setRegionPatches((p) => ({ ...p, [target]: res.region }));
+                      if (res?.region) setLocalRegions((prev) => prev.map((r, j) => (j === target ? { ...r, ...res.region } : r)));
                     } catch (e: any) {
                       setErr(String(e.message || e));
                     } finally {

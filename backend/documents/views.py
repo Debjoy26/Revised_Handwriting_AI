@@ -467,6 +467,247 @@ class DocumentMovePage(generics.UpdateAPIView):
         return Response(self.get_serializer(doc).data)
 
 
+def _box_of(reg: dict) -> list:
+    b = reg.get("box")
+    if isinstance(b, list) and len(b) == 4:
+        return [float(v) for v in b]
+    poly = reg.get("polygon") or []
+    xs = [float(p[0]) for p in poly] or [0.0]
+    ys = [float(p[1]) for p in poly] or [0.0]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def _insert_region_index(regions: list, x0: float, y0: float, x1: float, y1: float) -> int:
+    """Spatial reading-order index for a new box (top-to-bottom lines, left-to-right within a line)."""
+    cy, rh, cx = (y0 + y1) / 2.0, max(y1 - y0, 1.0), (x0 + x1) / 2.0
+    for j, reg in enumerate(regions):
+        bx0, by0, bx1, by1 = _box_of(reg)
+        ey, eh, ex = (by0 + by1) / 2.0, max(by1 - by0, 1.0), (bx0 + bx1) / 2.0
+        if abs(ey - cy) < 0.5 * min(eh, rh):
+            if ex > cx:
+                return j
+        elif ey > cy:
+            return j
+    return len(regions)
+
+
+def _locate_spans(text: str, texts: list) -> list:
+    """Sequential separator-aware spans for region texts in transcript (never wraps)."""
+    spans = []
+    cursor = 0
+    n = len(text)
+    for raw0 in texts:
+        raw = str(raw0 or "")
+        if not raw:
+            spans.append((cursor, cursor))
+            continue
+        s = -1
+        p = cursor
+        while p < n and text[p].isspace():
+            p += 1
+        if text.startswith(raw, cursor):
+            s = cursor
+        elif text.startswith(raw, p):
+            s = p
+        else:
+            at = text.find(raw, cursor)
+            while at >= 0:
+                before_ok = at == 0 or not text[at - 1].isalnum()
+                after = at + len(raw)
+                after_ok = after >= n or not text[after].isalnum()
+                if before_ok and after_ok:
+                    s = at
+                    break
+                at = text.find(raw, at + 1)
+        if s < 0:
+            spans.append((-1, -1))
+        else:
+            spans.append((s, s + len(raw)))
+            cursor = s + len(raw)
+    return spans
+
+
+class PageRegionAdd(APIView):
+    """Add OCR-missed area(s) as real regions WITHOUT cropping away the rest of the page.
+
+    kind='line': recognizer-only (/ocr-line) on the drawn rectangle — bypasses the
+    detector and never drops low-score text, so a missed line is still read.
+    kind='selection': det+rec (/ocr) on the area, adding each detected box at its
+    own offset polygon; falls back to /ocr-line when detection finds nothing.
+
+    New regions are inserted in spatial reading order in page.regions and their
+    text is inserted at the matching position in edited_text. page.raw_text stays
+    immutable. Because they are real regions, spelling, exact-region replace, and
+    Re-read with AI work on them immediately.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [OcrQuotaThrottle]
+
+    def post(self, request, *args, **kwargs):
+        import io
+
+        import requests
+        from django.conf import settings
+        from django.db import transaction
+        from PIL import Image as PilImage
+
+        from .worker import _manual_reread_busy
+        from .working_image import render
+
+        try:
+            page = Page.objects.filter(document__owner=request.user, pk=kwargs["pk"]).get()
+        except Page.DoesNotExist:
+            return Response({"detail": "not found"}, status=404)
+        try:
+            rx0, ry0, rx1, ry1 = (int(v) for v in request.data.get("rect", []))
+        except (TypeError, ValueError):
+            raise serializers.ValidationError("rect must be [x0,y0,x1,y1]")
+        kind = request.data.get("kind", "line")
+        if kind not in ("line", "selection"):
+            raise serializers.ValidationError("kind must be line|selection")
+        try:
+            caret = int(request.data["caret"]) if request.data.get("caret") is not None else None
+        except (TypeError, ValueError):
+            caret = None
+
+        with page.image.open("rb") as f:
+            data = f.read()
+        try:
+            png, ww, wh = render(data, page.prep or {})
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
+        x0, y0 = max(rx0, 0), max(ry0, 0)
+        x1, y1 = min(rx1, ww), min(ry1, wh)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            raise serializers.ValidationError("rect too small")
+        img = PilImage.open(io.BytesIO(png)).crop((x0, y0, x1, y1))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        crop_bytes = buf.getvalue()
+
+        base_url = settings.OCR_SERVICE_URL.rstrip("/")
+
+        def post_ocr(endpoint: str, timeout: int):
+            _manual_reread_busy.set()  # manual action: background pass yields
+            try:
+                return requests.post(
+                    base_url + endpoint,
+                    files={"image": ("rect.png", crop_bytes, "image/png")},
+                    timeout=timeout,
+                )
+            finally:
+                _manual_reread_busy.clear()
+
+        try:
+            if kind == "line":
+                r = post_ocr("/ocr-line", 180)
+                r.raise_for_status()
+                body = r.json()
+                candidates = [{
+                    "polygon": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                    "box": [x0, y0, x1, y1],
+                    "text": body.get("rawText", ""),
+                    "detScore": 1.0,
+                    "recScore": float(body.get("score", 0.0) or 0.0),
+                    "lowConfidence": False,
+                    "manual": True,
+                }]
+            else:
+                r = post_ocr("/ocr", 300)
+                r.raise_for_status()
+                body = r.json()
+                sub = body.get("regions") or []
+                if sub:
+                    candidates = []
+                    for s in sub:
+                        poly = [[float(px) + x0, float(py) + y0] for px, py in s.get("polygon", [])]
+                        if len(poly) != 4:
+                            continue
+                        bx0, by0, bx1, by1 = (s.get("box") or [0, 0, 0, 0])
+                        candidates.append({
+                            "polygon": poly,
+                            "box": [bx0 + x0, by0 + y0, bx1 + x0, by1 + y0],
+                            "text": s.get("text", ""),
+                            "detScore": float(s.get("detScore", 1.0) or 1.0),
+                            "recScore": float(s.get("recScore", 0.0) or 0.0),
+                            "lowConfidence": bool(s.get("lowConfidence", False)),
+                            "manual": True,
+                        })
+                else:
+                    candidates = []
+                if not candidates:
+                    # Detector missed even inside the drawn area: recognizer-only fallback.
+                    r2 = post_ocr("/ocr-line", 180)
+                    r2.raise_for_status()
+                    b2 = r2.json()
+                    candidates = [{
+                        "polygon": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                        "box": [x0, y0, x1, y1],
+                        "text": b2.get("rawText", ""),
+                        "detScore": 1.0,
+                        "recScore": float(b2.get("score", 0.0) or 0.0),
+                        "lowConfidence": False,
+                        "manual": True,
+                    }]
+        except requests.RequestException as e:
+            return Response({"detail": f"recognizer unavailable: {e}"}, status=503)
+
+        with transaction.atomic():
+            p = Page.objects.select_for_update().get(pk=page.pk)
+            regions = list(p.regions or [])
+            cur_text = p.edited_text or ""
+            added_indices = []
+
+            for cand in candidates:
+                ix0, iy0, ix1, iy1 = cand["box"]
+                insert_idx = _insert_region_index(regions, ix0, iy0, ix1, iy1)
+                reg_text = str(cand.get("text", "") or "").strip()
+                cand = dict(cand, text=reg_text)
+
+                if reg_text:
+                    old_spans = _locate_spans(cur_text, [r.get("text", "") for r in regions])
+                    prev_sp = next((old_spans[j] for j in range(insert_idx - 1, -1, -1) if old_spans[j][0] >= 0), None)
+                    next_sp = next((old_spans[k] for k in range(insert_idx, len(old_spans)) if old_spans[k][0] >= 0), None)
+                    if not cur_text.strip():
+                        cur_text = reg_text
+                    elif prev_sp is not None and next_sp is not None and prev_sp[1] <= next_sp[0]:
+                        sep = cur_text[prev_sp[1]:next_sp[0]]
+                        sep_char = "\n" if "\n" in sep else " "
+                        at = next_sp[0]
+                        cur_text = cur_text[:at] + reg_text + sep_char + cur_text[at:]
+                    elif prev_sp is not None:
+                        at = prev_sp[1]
+                        cur_text = cur_text[:at] + "\n" + reg_text + cur_text[at:]
+                    elif next_sp is not None:
+                        at = next_sp[0]
+                        cur_text = cur_text[:at] + reg_text + "\n" + cur_text[at:]
+                    else:
+                        at = caret if (caret is not None and 0 <= caret <= len(cur_text)) else len(cur_text)
+                        bsep = "" if at == 0 or cur_text[at - 1] in " \n" else " "
+                        asep = "" if at == len(cur_text) or cur_text[at:at + 1] in " \n" else " "
+                        cur_text = cur_text[:at] + bsep + reg_text + asep + cur_text[at:]
+
+                regions.insert(insert_idx, cand)
+                added_indices.append(insert_idx)
+
+            update_fields = ["regions"]
+            p.regions = regions
+            if added_indices:
+                p.edited_text = cur_text
+                p.edited_dirty = True
+                update_fields += ["edited_text", "edited_dirty"]
+            Page.objects.filter(pk=p.pk).update(**{k: getattr(p, k) for k in update_fields})
+
+        return Response({
+            "indices": added_indices,
+            "index": added_indices[0] if added_indices else None,
+            "regions": regions,
+            "edited_text": cur_text,
+            "count": len(added_indices),
+        })
+
+
 class PageRegionReread(APIView):
     """On-demand LLM/TrOCR re-read of one stored region (manual, quota-bounded).
 
