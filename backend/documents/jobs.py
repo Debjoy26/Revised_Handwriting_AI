@@ -15,7 +15,7 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone as dt_timezone
 
-from django.db import IntegrityError, close_old_connections
+from django.db import IntegrityError, connections
 from django.db.models import Count, F, Q, Value
 from django.db.models.functions import Greatest
 from django.utils import timezone
@@ -266,6 +266,21 @@ def jobs_ahead(job: Job) -> int:
     ).count()
 
 
+def safe_close_connections() -> None:
+    """Close obsolete connections ONLY when not inside an open atomic block.
+
+    Django's close_old_connections() has no in_atomic_block guard: inside a
+    transaction (TestCase, ATOMIC_REQUESTS, outer atomic block) its autocommit
+    check forcibly closes a live transaction's connection (fatal on Postgres).
+    """
+    for conn in connections.all(initialized_only=True):
+        try:
+            if not conn.in_atomic_block:
+                conn.close_if_unusable_or_obsolete()
+        except Exception:
+            pass
+
+
 class LeaseKeeper:
     """Background heartbeat thread for one running job; closes its DB connection."""
 
@@ -278,14 +293,14 @@ class LeaseKeeper:
     def __enter__(self):
         def run():
             try:
-                close_old_connections()
+                safe_close_connections()
                 while not self._stop.wait(self.interval):
                     try:
                         heartbeat(self.job_id)
                     except Exception:
                         pass
             finally:
-                close_old_connections()
+                safe_close_connections()
 
         self._t = threading.Thread(target=run, daemon=True)
         self._t.start()
@@ -295,4 +310,4 @@ class LeaseKeeper:
         self._stop.set()
         if self._t is not None:
             self._t.join(timeout=2)
-        close_old_connections()
+        safe_close_connections()

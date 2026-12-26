@@ -19,13 +19,13 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import requests
 from django.conf import settings
 from django.core.files.base import ContentFile
-from django.db import close_old_connections, transaction
+from django.db import transaction
 from django.utils import timezone
 
 from config.observability import TRACE_ID, ensure_trace_id, get_trace_id, set_trace_id
 from .circuit import CircuitOpenError, check as circuit_check, record_failure, record_success
 from .jobs import (
-    LeaseKeeper, claim_next_job, complete_job, defer_job, enqueue_job, fail_job, requeue_stale,
+    LeaseKeeper, safe_close_connections, claim_next_job, complete_job, defer_job, enqueue_job, fail_job, requeue_stale,
 )
 from .models import Document, Job, Page
 from .working_image import crop_polygon, render
@@ -674,7 +674,7 @@ HANDLERS = {
 
 def execute_job(job: Job, with_heartbeat: bool = True) -> str:
     """Run one claimed job to done/failed/requeued. Returns final job status."""
-    from django.db import close_old_connections as _close
+    _close = safe_close_connections
 
     handler = HANDLERS.get(job.kind)
     if handler is None:
@@ -744,7 +744,7 @@ def _on_job_permanent_failure(job: Job, error: str) -> None:
 
 def run_jobs_once(lanes=("ocr", "rec", "llm"), limit: int = 1000) -> int:
     """Process available jobs synchronously in this thread (tests / --once)."""
-    close_old_connections()
+    safe_close_connections()
     done_count = 0
     for _ in range(limit):
         job = claim_next_job(list(lanes))
@@ -752,7 +752,7 @@ def run_jobs_once(lanes=("ocr", "rec", "llm"), limit: int = 1000) -> int:
             break
         execute_job(job, with_heartbeat=False)
         done_count += 1
-    close_old_connections()
+    safe_close_connections()
     return done_count
 
 
@@ -840,5 +840,5 @@ def run_worker_loop(lanes=("ocr", "rec"), concurrency: int = 2, poll_seconds: fl
                 wait(set(active), timeout=0.5, return_when=FIRST_COMPLETED)
 
     # Executor context manager waits for in-flight jobs to finish before exit.
-    close_old_connections()
+    safe_close_connections()
     log.info("runworker stopped cleanly")

@@ -792,4 +792,14 @@ class DocumentExport(generics.RetrieveAPIView):
             resp = HttpResponse("\n\n".join(parts), content_type="text/plain; charset=utf-8")
             resp["Content-Disposition"] = f'attachment; filename="{doc.filename}-export.txt"'
             return resp
+        if fmt == "pdf":
+            import re
+
+            from .pdf_export import build_transcript_pdf
+
+            pdf_bytes = build_transcript_pdf(doc)
+            safe_base = re.sub(r"[^A-Za-z0-9_.-]+", "_", doc.filename or "transcript")[:120] or "transcript"
+            resp = HttpResponse(pdf_bytes, content_type="application/pdf")
+            resp["Content-Disposition"] = f'attachment; filename="{safe_base}-export.pdf"'
+            return resp
         return JsonResponse({"id": str(doc.id), "filename": doc.filename, "pages": rows})

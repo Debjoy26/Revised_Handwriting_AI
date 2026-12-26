@@ -786,7 +786,7 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
       setErr('Could not copy the transcript: ' + e.message);
     }
   }
-  async function download(format: 'txt' | 'csv' | 'json') {
+  async function download(format: 'txt' | 'csv' | 'json' | 'pdf') {
     setErr('');
     try {
       await api.downloadExport(id, format, labels);
@@ -847,6 +847,7 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
             <summary className="workspace-button workspace-primary">Export</summary>
             <div className="workspace-menu-items">
               {anyDirty && <p>Exports use saved edits.</p>}
+              <button type="button" onClick={() => download('pdf')}>Download PDF</button>
               <button type="button" onClick={() => download('txt')}>Download text</button>
               <button type="button" onClick={() => download('csv')}>Download CSV</button>
               <button type="button" onClick={() => download('json')}>Download JSON</button>

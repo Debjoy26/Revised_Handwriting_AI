@@ -450,6 +450,16 @@ class ObservabilityTest(BaseProdTest):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_safe_close_connections_never_closes_open_transaction(self):
+        from django.db import transaction
+        from documents.jobs import safe_close_connections
+
+        with transaction.atomic():
+            safe_close_connections()  # must be a no-op while inside atomic block
+            with connection.cursor() as cur:
+                cur.execute("SELECT 1")
+                self.assertEqual(cur.fetchone()[0], 1)
+
     def test_job_status_has_timestamps_and_bulk_auto_llm_enqueue(self):
         from documents.worker import enqueue_auto_llm_jobs
 

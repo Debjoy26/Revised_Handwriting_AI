@@ -296,7 +296,7 @@ export const deleteMe = () => mut('/api/me/', { method: 'DELETE' });
 export const patchMe = (body: any) =>
   mut('/api/me/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-export async function downloadExport(id: string, fmt: 'json' | 'csv' | 'txt', labels = false): Promise<void> {
+export async function downloadExport(id: string, fmt: 'json' | 'csv' | 'txt' | 'pdf', labels = false): Promise<void> {
   const t = await csrfToken();
   const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/export/?as=' + fmt + (labels ? '&labels=1' : ''),
     { credentials: 'include', headers: { 'X-CSRFToken': t } });

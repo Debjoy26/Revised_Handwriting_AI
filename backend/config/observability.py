@@ -65,10 +65,16 @@ def normalize_path(path: str) -> str:
     return re.sub(r"/\d+(/|$)", r"/<id>\1", s)
 
 
+def _lat_key(bucket: str) -> str:
+    import hashlib
+
+    return "nbai_lat:" + hashlib.sha1(bucket.encode("utf-8")).hexdigest()[:20]
+
+
 def record_latency(bucket: str, ms: float, window: int = 200) -> None:
     """Store recent durations for p95 computation (best-effort, never throws)."""
     try:
-        key = "nbai_lat:" + bucket[:180]
+        key = _lat_key(bucket)
         arr = cache.get(key) or []
         arr.append(round(float(ms), 2))
         if len(arr) > window:
@@ -98,7 +104,7 @@ def latency_summary() -> dict:
     try:
         idx = cache.get("nbai_lat_index") or []
         for bucket in idx:
-            arr = sorted(cache.get("nbai_lat:" + bucket[:180]) or [])
+            arr = sorted(cache.get(_lat_key(bucket)) or [])
             if arr:
                 out[bucket] = {
                     "samples": len(arr),

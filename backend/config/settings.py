@@ -30,6 +30,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "config.rls.RlsMiddleware",
     "config.idempotency.IdempotencyMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
@@ -168,8 +169,10 @@ if _db:
             "transaction_mode": "IMMEDIATE",
         }
     else:
-        # Postgres: reuse connections briefly across web threads and verify
-        # liveness on checkout so idle/dropped TCP links never raise 500s.
+        # Postgres: never carry over SQLite's OPTIONS={'timeout': ...} (psycopg
+        # rejects `timeout` — its parameter is `connect_timeout`). Also reuse
+        # connections briefly and verify liveness on checkout.
+        DATABASES["default"]["OPTIONS"] = {"connect_timeout": 5}
         DATABASES["default"]["CONN_MAX_AGE"] = int(os.environ.get("NBAI_DB_CONN_MAX_AGE", "60") or 60)
         DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 MEDIA_ROOT = Path(os.environ.get("NBAI_MEDIA_ROOT", str(BASE_DIR / "media")))

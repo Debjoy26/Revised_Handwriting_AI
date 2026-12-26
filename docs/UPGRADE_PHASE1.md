@@ -108,6 +108,10 @@ docker compose -f infra/compose.vps.yaml --env-file .env logs worker-fg --tail 2
 ```
 You should see `infra-db-1` healthy, `infra-redis-1` running, `infra-backend-1`/`infra-backend-2` running (stateless gunicorn web replicas, NO direct host ports), `infra-lb-1` running (binds `NBAI_BACKEND_PUBLISH`, default `127.0.0.1:8000` or your `.env` `127.0.0.1:8055`), `infra-worker-fg-*` logging `runworker started`, and `infra-worker-llm-*` running.
 
+**Row-Level Security & PDF export:**
+- Postgres Row-Level Security (`0010_postgres_rls`, applied automatically by `migrate` before web/workers start) enforces per-user isolation inside PostgreSQL on user-content tables via `nbai_web` (`NOBYPASSRLS`) role on `/api/` requests (`NBAI_RLS_ENABLED=1` on `backend` by default). Workers/migrations run outside RLS as the superuser DB role; anonymous `/api/` requests fail closed on user tables. Rolling back to `pre-phase1-stable` is unaffected (old code connects as superuser DB role which bypasses RLS and doesn't set the `nbai_web` role).
+- Export menu now includes **Download PDF** (`/api/documents/<id>/export/?as=pdf`): clean A4 pages starting per OCR page in exact reading order (`edited_text` after your corrections / added regions), word-wrapped with continuation pages so nothing is ever cut off, headers with source page label, and footers with export UTC timestamp and `PDF page k of N`.
+
 **Ops metrics & p95 (staff/admin users only):** create/elevate an admin only via `createsuperuser` / Django admin (normal users cannot escalate via API), log in as admin, and open `https://handwriting.maxdigitaltechnologies.com/api/ops/metrics/` → shows p50/p95/p99 latency per route, queue depths, circuit breaker states, `cache_ok`, and UTC timestamp.
 
 **Brotli/gzip for static frontend:** `lb` already gzips JSON responses. For static `dist/` on host nginx, copy `infra/nginx/brotli-static.conf` into your `handwriting` nginx server block after checking `nginx -V 2>&1 | grep -o brotli` — Brotli lines in that file stay commented unless your host nginx has `ngx_brotli` installed (`gzip` works out of the box on every nginx). Always run `nginx -t` before reloading.

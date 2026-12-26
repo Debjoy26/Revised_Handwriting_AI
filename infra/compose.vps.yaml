@@ -106,7 +106,9 @@ services:
       - 0.0.0.0:8000
       - -t
       - "${NBAI_WEB_TIMEOUT:-60}"
-    environment: *app-env
+    environment:
+      <<: *app-env
+      NBAI_RLS_ENABLED: ${NBAI_RLS_ENABLED:-1}
     volumes: *data-volume
     depends_on:
       db:
