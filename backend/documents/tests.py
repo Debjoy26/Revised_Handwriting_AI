@@ -101,6 +101,50 @@ class RegionRereadTest(TestCase):
         self.assertEqual(r.status_code, 202)
         post.assert_not_called()  # HTTP request returns instantly; worker does compute
 
+    def test_reread_all_single_request_and_batch_poll_isolated(self):
+        from documents.models import Job
+        from documents.worker import run_jobs_once
+
+        self.page.regions = [
+            {"polygon": [[0, 0], [50, 0], [50, 20], [0, 20]], "text": "first line", "box": [0, 0, 50, 20]},
+            {"polygon": [[0, 30], [50, 30], [50, 50], [0, 50]], "text": "ok", "box": [0, 30, 50, 50]},  # <3 skipped
+            {"polygon": [[0, 60], [50, 60], [50, 80], [0, 80]], "text": "third line", "box": [0, 60, 50, 80]},
+        ]
+        self.page.save(update_fields=["regions"])
+        with patch("documents.worker.requests.post") as post:
+            r = self.client.post(f"/api/pages/{self.page.id}/reread-all/")
+            self.assertEqual(r.status_code, 202, r.content[:400])
+            post.assert_not_called()
+        body = r.json()
+        self.assertEqual(body["count"], 2)  # 2 meaningful regions, 1 HTTP call (1 quota unit)
+        ids = [j["job_id"] for j in body["jobs"]]
+
+        # Batch status: returns caller's jobs only (foreign job id excluded).
+        other = User.objects.create_user(username="other_bs", password="correct-horse-12")
+        from documents.jobs import enqueue_job
+        foreign, _ = enqueue_job(kind="region_reread", lane="llm", owner=other, page=self.page, dedupe=False)
+        bs = self.client.post(
+            "/api/jobs/status/", {"job_ids": ids + [str(foreign.id)]}, content_type="application/json"
+        )
+        self.assertEqual(bs.status_code, 200)
+        returned_ids = {j["id"] for j in bs.json()["jobs"]}
+        self.assertEqual(returned_ids, set(ids))
+
+        with patch("documents.worker.requests.post", return_value=FakeResp(200, {"text": "re-read", "source": "llm"})):
+            run_jobs_once(lanes=["llm"])
+        bs2 = self.client.post("/api/jobs/status/", {"job_ids": ids}, content_type="application/json").json()
+        self.assertTrue(all(j["status"] == "done" for j in bs2["jobs"]))
+        # Region 1 ("ok", unrequested) untouched.
+        self.page.refresh_from_db()
+        self.assertNotIn("llmText", self.page.regions[1])
+        self.assertEqual(self.page.regions[0]["llmText"], "re-read")
+        # Logged in as `other`, batch status only returns their own job, never ours.
+        self.client.force_login(other)
+        other_bs = self.client.post(
+            "/api/jobs/status/", {"job_ids": ids + [str(foreign.id)]}, content_type="application/json"
+        ).json()
+        self.assertEqual({j["id"] for j in other_bs["jobs"]}, {str(foreign.id)})
+
     def test_reread_with_no_regions_404(self):
         self.page.regions = []
         self.page.save(update_fields=["regions"])
@@ -707,6 +751,30 @@ class JobQueueFairnessTest(TestCase):
         extra = claim_next_job(["ocr"])
         self.assertIsNotNone(extra)
         self.assertEqual(extra.owner_id, self.alice.pk)  # work-conserving when nobody else waits
+
+    def test_sweep_reschedules_stranded_pages_once(self):
+        from documents import worker
+        from documents.models import Job
+
+        # Page is queued/processing with ocr_rev != prep_rev and zero Job rows.
+        self.assertEqual(Job.objects.filter(page=self.page_a).count(), 0)
+        n1 = worker.sweep_unscheduled_pages()
+        n2 = worker.sweep_unscheduled_pages()
+        self.assertEqual(n1, 2)  # both page_a and page_b in setUp were unscheduled
+        self.assertEqual(n2, 0)
+        self.assertEqual(Job.objects.filter(page=self.page_a, lane="ocr").count(), 1)
+        self.assertEqual(Job.objects.filter(page=self.page_b, lane="ocr").count(), 1)
+
+    def test_fairness_even_behind_350_job_backlog(self):
+        from documents.jobs import claim_next_job
+
+        for _ in range(350):
+            self._q(self.alice)
+        b_job = self._q(self.bob)  # created last, index 351 (> 300 window)
+        claim_next_job(["ocr"])
+        second = claim_next_job(["ocr"])
+        self.assertIsNotNone(second)
+        self.assertEqual(second.pk, b_job.pk)
 
     def test_manual_priority_beats_background_auto(self):
         from documents.jobs import claim_next_job

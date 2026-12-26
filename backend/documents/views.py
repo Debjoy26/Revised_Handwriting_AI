@@ -562,6 +562,64 @@ class PageRecognize(APIView):
         return Response({"job_id": str(job.id), "status": job.status, "kind": job.kind}, status=202)
 
 
+class PageRegionRereadAll(APIView):
+    """Async (202): enqueue manual LLM re-reads for all meaningful regions in ONE
+    HTTP request (counts once against OcrQuotaThrottle, avoids 429 on long pages).
+    Per-user fair queue + lane round-robin still govern worker execution order."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [OcrQuotaThrottle]
+
+    def post(self, request, *args, **kwargs):
+        from .jobs import enqueue_job
+
+        page = Page.objects.filter(document__owner=request.user, pk=kwargs["pk"]).first()
+        if page is None:
+            return Response({"detail": "not found"}, status=404)
+        regions = page.regions or []
+        items = []
+        for idx, reg in enumerate(regions):
+            t = str(reg.get("text", "") or "").strip()
+            if len(t) < 3:
+                continue
+            job, _ = enqueue_job(
+                kind="region_reread", lane="llm", priority=10, owner=request.user,
+                page=page, document=page.document, rev=page.ocr_rev,
+                payload={"idx": idx, "auto": False}, dedupe=True,
+            )
+            items.append({"job_id": str(job.id), "index": idx, "status": job.status})
+        return Response({"jobs": items, "count": len(items)}, status=202)
+
+
+class JobsBatchStatusView(APIView):
+    """Batch owner-scoped poll for multiple jobs in one cheap request (max 100)."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = []
+
+    def post(self, request):
+        from .models import Job
+
+        raw_ids = request.data.get("job_ids") or []
+        if not isinstance(raw_ids, list):
+            return Response({"detail": "job_ids must be a list"}, status=400)
+        ids = [str(x) for x in raw_ids[:100]]
+        if not ids:
+            return Response({"jobs": []})
+        rows = Job.objects.filter(owner=request.user, pk__in=ids)
+        by_id = {str(j.id): j for j in rows}
+        out = []
+        for jid in ids:
+            j = by_id.get(jid)
+            if j is None:
+                continue
+            out.append({
+                "id": str(j.id), "status": j.status, "kind": j.kind,
+                "result": j.result or {}, "error": j.error or "",
+            })
+        return Response({"jobs": out})
+
+
 class JobStatusView(APIView):
     """Owner-scoped lightweight poll endpoint for async jobs. Never throttled (GET)."""
 

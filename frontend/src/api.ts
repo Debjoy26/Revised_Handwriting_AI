@@ -170,6 +170,43 @@ export const regionCropUrl = (id: string, idx: number, rev = 0) =>
 export const regionReread = (id: string, idx: number) =>
   mut('/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/reread/', { method: 'POST' });
 
+export const regionRereadAll = (id: string) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/reread-all/', { method: 'POST' });
+
+export const getJob = (jobId: string) => get('/api/jobs/' + encodeURIComponent(jobId) + '/');
+
+export const jobsBatchStatus = (jobIds: string[]) =>
+  mut('/api/jobs/status/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_ids: jobIds }),
+  });
+
+/** Poll a background job until done/failed. Transient network errors retry gently. */
+export async function pollJob(jobId: string, opts?: { intervalMs?: number; timeoutMs?: number; onUpdate?: (j: any) => void; signal?: AbortSignal }): Promise<any> {
+  const interval = opts?.intervalMs ?? 2500;
+  const timeout = opts?.timeoutMs ?? 20 * 60 * 1000;
+  const start = Date.now();
+  while (true) {
+    if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    let j: any = null;
+    try {
+      j = await getJob(jobId);
+    } catch (e: any) {
+      if (e?.status === 404) throw new Error('Job not found (or belongs to another account).');
+      await new Promise((r) => setTimeout(r, 5000));
+      continue;
+    }
+    opts?.onUpdate?.(j);
+    if (j.status === 'done') return j.result || {};
+    if (j.status === 'failed' || j.status === 'cancelled') throw new Error(j.error || 'Background job failed');
+    if (Date.now() - start > timeout) {
+      throw new Error('Still running in the background — its result will be saved automatically.');
+    }
+    await new Promise((r) => setTimeout(r, interval));
+  }
+}
+
 export const addPageRegion = (id: string, rect: number[], kind: 'line' | 'selection', caret?: number) =>
   mut('/api/pages/' + encodeURIComponent(id) + '/regions/add/', {
     method: 'POST',

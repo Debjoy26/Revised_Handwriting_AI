@@ -63,6 +63,32 @@ def enqueue_document(doc_id) -> list:
     return jobs
 
 
+def sweep_unscheduled_pages(limit: int = 50) -> int:
+    """Self-healing safety net: any page needing OCR (prep_rev != ocr_rev, status
+    queued/processing) with NO active ocr job gets a job enqueued.
+
+    Covers pages copied from SQLite during cutover or pages orphaned if a queue
+    entry was lost. Never creates duplicates (enqueue_document dedupes on rev).
+    """
+    from django.db.models import F
+
+    candidates = list(
+        Page.objects.filter(status__in=("queued", "processing")).exclude(ocr_rev=F("prep_rev"))
+        .order_by("updated_at")[:limit]
+    )
+    touched_docs = set()
+    scheduled = 0
+    for p in candidates:
+        has_active = Job.objects.filter(
+            page_id=p.pk, lane="ocr", kind="ocr_page", status__in=("queued", "running")
+        ).exists()
+        if has_active or p.document_id in touched_docs:
+            continue
+        touched_docs.add(p.document_id)
+        scheduled += len(enqueue_document(p.document_id))
+    return scheduled
+
+
 def enqueue_auto_llm_jobs(page: Page) -> list:
     """Enqueue per-region background LLM jobs (lane 'llm', priority 0, auto=True).
 
@@ -647,6 +673,11 @@ def run_worker_loop(lanes=("ocr", "rec"), concurrency: int = 2, poll_seconds: fl
             now = time.time()
             if now - last_stale_check > 20:
                 requeue_stale(lanes)
+                if "ocr" in lanes:
+                    try:
+                        sweep_unscheduled_pages()
+                    except Exception as e:
+                        log.warning("sweep_unscheduled_pages error: %r", e)
                 last_stale_check = now
 
             claimed_any = False

@@ -86,3 +86,43 @@ export function replaceInSpan(text: string, span: Span, rep: string): { next: st
   if (s < 0 || e < s || e > text.length) return null;
   return { next: text.slice(0, s) + rep + text.slice(e), span: [s, s + rep.length] };
 }
+
+/** Single common-prefix/suffix edit [start, oldEnd) replaced by newText slice to newEnd. */
+export function diffEdit(oldText: string, newText: string): [number, number, number] {
+  const minLen = Math.min(oldText.length, newText.length);
+  let p = 0;
+  while (p < minLen && oldText[p] === newText[p]) p++;
+  let suf = 0;
+  while (suf < minLen - p && oldText[oldText.length - 1 - suf] === newText[newText.length - 1 - suf]) suf++;
+  return [p, oldText.length - suf, newText.length - suf];
+}
+
+function mapThrough(pos: number, us: number, uOldEnd: number, uNewEnd: number): number {
+  if (pos <= us) return pos;
+  if (pos >= uOldEnd) return pos + (uNewEnd - uOldEnd);
+  // Inside user's concurrently edited range: clamp to end of user's edit so
+  // we never cut away what the user just typed.
+  return uNewEnd;
+}
+
+/** Merge a background job's server-side transcript change (beforeText -> serverText)
+ * into the user's CURRENT local text (which may have had concurrent keystrokes).
+ * Never silently discards local typing. */
+export function applyServerDelta(beforeText: string, serverText: string, currentText: string): string {
+  if (currentText === beforeText) return serverText;
+  if (serverText === beforeText) return currentText;
+  const [ss, sOldEnd, sNewEnd] = diffEdit(beforeText, serverText);
+  const [us, uOldEnd, uNewEnd] = diffEdit(beforeText, currentText);
+  const rep = serverText.slice(ss, sNewEnd);
+  // Overlapping edits (user typed right inside the exact slice server replaced):
+  // keep user's typed characters as well — never silently drop them.
+  if (ss < uOldEnd && sOldEnd > us) {
+    const userIns = currentText.slice(us, uNewEnd);
+    const cs = mapThrough(ss, us, uOldEnd, uNewEnd);
+    const ce = mapThrough(sOldEnd, us, uOldEnd, uNewEnd);
+    return currentText.slice(0, cs) + rep + userIns + currentText.slice(Math.max(cs, ce));
+  }
+  const cs = mapThrough(ss, us, uOldEnd, uNewEnd);
+  const ce = mapThrough(sOldEnd, us, uOldEnd, uNewEnd);
+  return currentText.slice(0, cs) + rep + currentText.slice(ce);
+}

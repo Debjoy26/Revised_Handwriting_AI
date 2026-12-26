@@ -140,14 +140,28 @@ def claim_next_job(lanes: list[str] | tuple, worker_id: str | None = None) -> Jo
         return None
     now = timezone.now()
     cutoff = now - timedelta(seconds=LEASE_SECONDS)
-    candidates = list(
-        Job.objects.filter(lane__in=lane_list, status="queued").order_by("-priority", "created_at")[:300]
-    )
+    def _fetch_candidates() -> list[Job]:
+        cands = list(
+            Job.objects.filter(lane__in=lane_list, status="queued").order_by("-priority", "created_at")[:300]
+        )
+        # Guarantee EVERY waiting user is represented even if another user has
+        # >300 jobs queued ahead of them (otherwise fair round-robin couldn't see B).
+        present = {j.owner_id for j in cands}
+        all_waiting = list(
+            Job.objects.filter(lane__in=lane_list, status="queued").values_list("owner_id", flat=True).distinct()[:200]
+        )
+        missing = [uid for uid in all_waiting if uid not in present]
+        for uid in missing[:50]:
+            cands.extend(list(
+                Job.objects.filter(lane__in=lane_list, status="queued", owner_id=uid)
+                .order_by("-priority", "created_at")[:3]
+            ))
+        return cands
+
+    candidates = _fetch_candidates()
     if not candidates:
         if requeue_stale(lane_list, now):
-            candidates = list(
-                Job.objects.filter(lane__in=lane_list, status="queued").order_by("-priority", "created_at")[:300]
-            )
+            candidates = _fetch_candidates()
         if not candidates:
             return None
 

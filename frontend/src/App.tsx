@@ -3,7 +3,7 @@ import './auth.css';
 import * as api from './api';
 import { NotFound, Privacy, Terms } from './Legal';
 import { RegionSpelling, SpellingPanel, SpellingPrefs } from './Spelling';
-import { computeRegionSpans, replaceInSpan, shiftSpans, type Span } from './regionSpans';
+import { computeRegionSpans, replaceInSpan, shiftSpans, applyServerDelta, type Span } from './regionSpans';
 import { EvalPanel } from './Eval';
 import { Auth, Forgot, Reset, Verify } from './Auth';
 import { Documents } from './Documents';
@@ -49,7 +49,8 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [selIdx, setSelIdx] = useState<number | null>(null);
   const [selResult, setSelResult] = useState<any>(null);
-  const [rereading, setRereading] = useState(false);
+  const [rereadingIdxs, setRereadingIdxs] = useState<number[]>([]);
+  const [bgNotice, setBgNotice] = useState('');
   const [allProgress, setAllProgress] = useState<string | null>(null);
   const [rereadingAll, setRereadingAll] = useState(false);
   const [nat, setNat] = useState({ w: 0, h: 0 });
@@ -58,11 +59,21 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   const [addingRegion, setAddingRegion] = useState(false);
   const imgRef = React.useRef<HTMLImageElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
+  const abortRef = React.useRef<AbortController | null>(null);
+  if (!abortRef.current) abortRef.current = new AbortController();
+  useEffect(() => {
+    const ctl = new AbortController();
+    abortRef.current = ctl;
+    return () => ctl.abort();
+  }, [page.id]);
   const prep = page.prep || {};
   const baseRegions: any[] = localRegions;
   const regions: any[] = localRegions;
   useEffect(() => {
-    setLocalRegions(page.regions || []);
+    // Keep any locally-arrived llmText that an older in-flight refresh doesn't have yet.
+    setLocalRegions((prev) => (page.regions || []).map((r: any, i: number) =>
+      (prev[i] && prev[i].llmText && !r.llmText ? { ...r, llmText: prev[i].llmText, llmSource: prev[i].llmSource } : r)
+    ));
   }, [page.regions]);
   const textRef = React.useRef(text);
   const spansRef = React.useRef<Span[]>(computeRegionSpans(text, baseRegions.map((r) => String(r?.text || ''))));
@@ -191,24 +202,83 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     const el = areaRef.current;
     requestAnimationFrame(() => { if (el) { el.focus(); el.selectionStart = s; el.selectionEnd = e; } });
   }
-  /** Sequential LLM re-read of every meaningful region on the page (only when
-   * the user explicitly clicks it). Updates each region's opinion in place —
-   * no full-page refetch, raw text never touched. */
+  /** Non-blocking single-region LLM re-read: returns to user in ~ms (202 + job_id),
+   * polls in background, updates ONLY that region (matched by polygon so index
+   * shifts from added regions never apply the result to the wrong line).
+   * The user can keep editing or trigger other regions simultaneously. */
+  async function rereadOneRegion(i: number) {
+    const polyKey = JSON.stringify(regions[i]?.polygon || []);
+    setRereadingIdxs((prev) => (prev.includes(i) ? prev : [...prev, i]));
+    setErr('');
+    try {
+      const res = await api.regionReread(page.id, i);
+      if (res?.job_id) {
+        const out = await api.pollJob(res.job_id, { signal: abortRef.current?.signal });
+        if (out?.region) {
+          setLocalRegions((prev) => {
+            const idx = prev.findIndex((r) => JSON.stringify(r?.polygon || []) === polyKey);
+            const at = idx >= 0 ? idx : (i < prev.length ? i : -1);
+            return at >= 0 ? prev.map((r, j) => (j === at ? { ...r, ...out.region } : r)) : prev;
+          });
+        }
+      }
+    } catch (e: any) {
+      if (!String(e?.name).includes('Abort')) setErr(String(e.message || e));
+    } finally {
+      setRereadingIdxs((prev) => prev.filter((x) => x !== i));
+    }
+  }
+  /** Batch re-read in ONE enqueue call (1 quota unit) + ONE batched poll per tick.
+   * Runs entirely in background; user keeps editing throughout. */
   async function rereadAllRegions() {
     setRereadingAll(true);
     setErr('');
     try {
-      for (let i = 0; i < regions.length; i++) {
-        const t = String(regions[i]?.text || '').trim();
-        if (!t || t.length < 3 || regions[i].llmText) continue;
-        setAllProgress(`Re-reading region ${i + 1} of ${regions.length}…`);
+      const polyByIndex: Record<number, string> = {};
+      regions.forEach((r, idx) => { polyByIndex[idx] = JSON.stringify(r?.polygon || []); });
+      const res = await api.regionRereadAll(page.id);
+      const items: Array<{ job_id: string; index: number }> = res?.jobs || [];
+      if (!items.length) return;
+      setAllProgress(`Queued ${items.length} regions — processing in fair queue; you can keep editing…`);
+      const pending = new Map<string, number>();
+      items.forEach((it) => pending.set(it.job_id, it.index));
+      const start = Date.now();
+      while (pending.size > 0 && Date.now() - start < 30 * 60 * 1000 && !abortRef.current?.signal.aborted) {
+        await new Promise((r) => setTimeout(r, 2500));
+        let batch: any;
         try {
-          const res = await api.regionReread(page.id, i);
-          if (res?.region) setLocalRegions((prev) => prev.map((r, j) => (j === i ? { ...r, ...res.region } : r)));
-        } catch (e: any) {
-          setErr(String(e.message || e));
+          batch = await api.jobsBatchStatus(Array.from(pending.keys()));
+        } catch {
+          continue; // transient network hiccup: retry next tick
         }
+        const updates: Array<{ idx: number; poly: string; region: any }> = [];
+        for (const j of batch?.jobs || []) {
+          if (!pending.has(j.id)) continue;
+          if (j.status === 'done') {
+            const idx = pending.get(j.id)!;
+            pending.delete(j.id);
+            if (j.result?.region) updates.push({ idx, poly: polyByIndex[idx], region: j.result.region });
+          } else if (j.status === 'failed' || j.status === 'cancelled') {
+            pending.delete(j.id);
+            setErr(String(j.error || 'A re-read job failed'));
+          }
+        }
+        if (updates.length) {
+          setLocalRegions((prev) => {
+            const next = prev.map((r) => ({ ...r }));
+            for (const u of updates) {
+              let at = next.findIndex((r) => JSON.stringify(r?.polygon || []) === u.poly);
+              if (at < 0 && u.idx < next.length) at = u.idx;
+              if (at >= 0) next[at] = { ...next[at], ...u.region };
+            }
+            return next;
+          });
+        }
+        const doneCount = items.length - pending.size;
+        setAllProgress(`Re-read ${doneCount} of ${items.length} regions… (keep editing freely)`);
       }
+    } catch (e: any) {
+      setErr(String(e.message || e));
     } finally {
       setRereadingAll(false);
       setAllProgress(null);
@@ -281,45 +351,73 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     const r = dragRect();
     if (!r) { setErr('drag a rectangle on the image first (Select area)'); return; }
     setErr('');
-    setSelResult(null);
+    setSelResult({ kind, pending: true, text: 'Reading in the background… (you can keep editing)', ms: 0 });
     try {
       const t0 = performance.now();
-      const out = await api.recognizeRect(page.id, kind, r);
+      const sub = await api.recognizeRect(page.id, kind, r);
+      const out = await api.pollJob(sub.job_id, { signal: abortRef.current?.signal });
       setSelResult({ kind, ...out, ms: Math.round(performance.now() - t0) });
     } catch (e: any) {
+      setSelResult(null);
       setErr(e.message);
     }
   }
-  /** Recover OCR-missed handwriting WITHOUT cropping the page:
-   * adds real region(s) in spatial reading order and inserts text at the
-   * matching reading-order position in the transcript (saved server-side). */
+  /** Recover OCR-missed handwriting WITHOUT cropping the page. Submits async job
+   * (202), unlocks UI immediately, and when the worker finishes merges its text
+   * insertion into the CURRENT transcript (preserving anything typed meanwhile). */
   async function addMissed(kind: 'line' | 'selection') {
     const r = dragRect();
     if (!r) { setErr('Drag a rectangle around the missed line first (Select area).'); return; }
     setAddingRegion(true);
     setErr('');
+    const beforeText = textRef.current;
     try {
       const caret = areaRef.current ? areaRef.current.selectionStart : undefined;
-      const out = await api.addPageRegion(page.id, r, kind, caret);
-      const regs = out.regions || [];
-      const nextText = out.edited_text || '';
-      setLocalRegions(regs);
-      spansRef.current = computeRegionSpans(nextText, regs.map((x: any) => String(x?.text || '')));
-      textRef.current = nextText;
-      setText(nextText);
-      setSaved(true);
-      onDirty(page.id, false);
-      setTextRev((v) => v + 1);
-      setCropRev((v) => v + 1);
+      const sub = await api.addPageRegion(page.id, r, kind, caret);
+      setAddingRegion(false); // UI unlocked immediately — user keeps working
       setDrag(null);
       setCropMode(false);
-      setSelResult(null);
-      if (out.index !== null && out.index !== undefined) setSelIdx(out.index);
-      const addedText = out.indices?.length ? String(regs[out.indices[0]]?.text || '') : '';
-      if (!addedText.trim()) {
-        setErr('OCR found no text in that box. It was added as an empty region — click "Re-read with AI" on it, or draw a tighter box around the line and use "Add missed line".');
+      setBgNotice(kind === 'line'
+        ? 'Missed line queued for reading — you can keep editing. It will appear in its reading-order spot automatically.'
+        : 'Area queued for reading — you can keep editing. New regions will attach automatically.');
+      try {
+        const out = await api.pollJob(sub.job_id, { signal: abortRef.current?.signal });
+        const regs = out.regions || [];
+        const prevText = textRef.current;
+        const merged = applyServerDelta(beforeText, out.edited_text || '', prevText);
+        const userTypedMeanwhile = prevText !== beforeText;
+        setLocalRegions((prev) => {
+          // Merge regions by polygon so concurrent local llmText updates survive.
+          const prevByPoly = new Map(prev.map((r) => [JSON.stringify(r?.polygon || []), r]));
+          return regs.map((rg: any) => {
+            const old = prevByPoly.get(JSON.stringify(rg?.polygon || []));
+            return old && old.llmText && !rg.llmText ? { ...rg, llmText: old.llmText, llmSource: old.llmSource } : rg;
+          });
+        });
+        spansRef.current = shiftSpans(spansRef.current, prevText, merged);
+        textRef.current = merged;
+        setText(merged);
+        setSaved(!userTypedMeanwhile);
+        onDirty(page.id, userTypedMeanwhile);
+        setTextRev((v) => v + 1);
+        setCropRev((v) => v + 1);
+        setSelResult(null);
+        const firstIdx = out.index;
+        if (firstIdx !== null && firstIdx !== undefined) {
+          const targetPoly = JSON.stringify(regs[firstIdx]?.polygon || []);
+          const at = regs.findIndex((x: any) => JSON.stringify(x?.polygon || []) === targetPoly);
+          setSelIdx(at >= 0 ? at : firstIdx);
+        }
+        setBgNotice('');
+        const addedText = out.indices?.length ? String(regs[out.indices[0]]?.text || '') : '';
+        if (!addedText.trim()) {
+          setErr('OCR found no text in that box. It was added as an empty region — click "Re-read with AI" on it, or draw a tighter box around the line and use "Add missed line".');
+        }
+        onPages();
+      } catch (e: any) {
+        setBgNotice('');
+        setErr(String(e.message || e));
       }
-      onPages(); // sync document-level combined/export state
     } catch (e: any) {
       setErr(String(e.message || e));
     } finally {
@@ -379,6 +477,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
         </details>
       </header>
       {err && <p className="workspace-alert is-error" role="alert">{err}</p>}
+      {bgNotice && <p className="workspace-alert is-warning" role="status">{bgNotice}</p>}
       <div className="review-panels">
         <div className="review-source">
           <h3>Page image</h3>
@@ -513,24 +612,17 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                 alt={`Recognizer crop of region ${Number(selIdx) + 1}`} />
               {sel.manual && <p className="review-word-skip">Manually added region</p>}
               <div className="workspace-actions">
-                <button type="button" className="workspace-button workspace-quiet" disabled={rereading}
-                  onClick={async () => {
-                    const target = Number(selIdx);
-                    setRereading(true);
-                    setErr('');
-                    try {
-                      const res = await api.regionReread(page.id, target);
-                      // Update ONLY the region the user asked to re-read.
-                      if (res?.region) setLocalRegions((prev) => prev.map((r, j) => (j === target ? { ...r, ...res.region } : r)));
-                    } catch (e: any) {
-                      setErr(String(e.message || e));
-                    } finally {
-                      setRereading(false);
-                    }
-                  }}>
-                  {rereading ? 'Re-reading with AI…' : 'Re-read with AI'}
+                <button type="button" className="workspace-button workspace-quiet"
+                  disabled={selIdx !== null && rereadingIdxs.includes(Number(selIdx))}
+                  onClick={() => rereadOneRegion(Number(selIdx))}>
+                  {selIdx !== null && rereadingIdxs.includes(Number(selIdx))
+                    ? 'Re-reading in background… (keep editing)'
+                    : 'Re-read with AI'}
                 </button>
               </div>
+              {selIdx !== null && rereadingIdxs.filter((x) => x !== Number(selIdx)).length > 0 && (
+                <p className="review-word-skip">Also re-reading {rereadingIdxs.filter((x) => x !== Number(selIdx)).length} other region(s) in parallel.</p>
+              )}
               <pre className="review-text">{sel.text || '(empty)'}</pre>
               <div className="workspace-actions">
                 <button type="button" className="workspace-button" onClick={() => copyText(sel.text)}>Copy region</button>
@@ -563,12 +655,14 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
           {selResult && (
             <div className="review-inset">
               <h4>{selResult.kind === 'line' ? 'Line' : 'Selection'} result</h4>
-              <p>{selResult.score !== undefined && `Score ${Number(selResult.score).toFixed(3)} · `}{selResult.ms} ms</p>
+              <p>{!selResult.pending && selResult.score !== undefined && `Score ${Number(selResult.score).toFixed(3)} · `}{!selResult.pending && `${selResult.ms} ms`}</p>
               <pre className="review-text">{selResult.text || '(no text)'}</pre>
-              <div className="workspace-actions">
-                <button type="button" className="workspace-button" onClick={() => copyText(selResult.text)}>Copy result</button>
-                <button type="button" className="workspace-button" onClick={() => insertAtCaret(selResult.text)}>Insert at caret</button>
-              </div>
+              {!selResult.pending && (
+                <div className="workspace-actions">
+                  <button type="button" className="workspace-button" onClick={() => copyText(selResult.text)}>Copy result</button>
+                  <button type="button" className="workspace-button" onClick={() => insertAtCaret(selResult.text)}>Insert at caret</button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -636,24 +730,18 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
   function watch() {
     if (!active.current) return;
     stopWatching();
-    let polls = 0;
     let pending = false;
     const current = () => pollTimer.current === timer;
     const timer = setInterval(async () => {
       if (pending) return;
       pending = true;
-      polls += 1;
       const d = await refresh(true, current);
       pending = false;
       if (!current()) return;
-      if (d && (d.status === 'ready' || d.status === 'failed')) { stopWatching(); return; }
-      if (polls >= 150) {
-        // ~5 minutes: stop hammering and say so. The job keeps running
-        // server-side; the user can check back manually.
-        stopWatching();
-        setGaveUp(true);
-      }
-    }, 2000);
+      // Keep watching while any page is queued/processing (no 5-minute give-up);
+      // user can edit/save freely the whole time.
+      if (d && d.status !== 'processing') { stopWatching(); return; }
+    }, 3000);
     pollTimer.current = timer;
   }
   useEffect(() => {
