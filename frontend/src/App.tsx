@@ -451,7 +451,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
           )}
           {cropMode && (
             <div className="review-inset">
-              <p><b>Recover missed handwriting (keeps the whole page):</b> {nat.w === 0 ? 'Loading the working image…' : 'Draw a box around the missed line or area.'}</p>
+              <p><b>Add missed handwriting (keeps the whole page):</b> {nat.w === 0 ? 'Loading the working image…' : 'Draw a box around a missed line or area, then choose an action below.'}</p>
               <div className="workspace-actions">
                 <button type="button" className="workspace-button workspace-primary" onClick={() => addMissed('line')} disabled={!dragRect() || addingRegion}>
                   {addingRegion ? 'Reading & adding…' : 'Add missed line (recognizer-only)'}
@@ -461,17 +461,17 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
                 </button>
               </div>
               <p className="review-word-skip">
-                Adds real region(s) in reading order and inserts their text at the exact matching spot in the transcript — existing regions and text are kept. You can then Re-read with AI or check spelling on them. (These save into your transcript immediately.)
+                These add real region(s) in reading order and insert their text at the exact matching spot in your transcript — the rest of the page and its regions stay intact (saves into transcript immediately).
               </p>
-              <details className="review-disclosure">
-                <summary>Other area tools (preview only or full-page crop)</summary>
-                <div className="workspace-actions">
-                  <button type="button" className="workspace-button workspace-quiet" onClick={() => recognize('selection')} disabled={!dragRect() || addingRegion}>Preview area OCR</button>
-                  <button type="button" className="workspace-button workspace-quiet" onClick={() => recognize('line')} disabled={!dragRect() || addingRegion}>Preview line OCR</button>
-                  <button type="button" className="workspace-button workspace-quiet" onClick={applyCrop} disabled={!dragRect() || addingRegion}>Crop whole page to area</button>
-                </div>
-                <p className="review-word-skip"><b>Crop whole page to area</b> replaces the working image with ONLY that box and re-runs OCR on it — the rest of the page's regions are removed (use Show full page to undo).</p>
-              </details>
+              <p><b>Original tools (also available):</b></p>
+              <div className="workspace-actions">
+                <button type="button" className="workspace-button" onClick={applyCrop} disabled={!dragRect() || addingRegion}>Crop to area</button>
+                <button type="button" className="workspace-button" onClick={() => recognize('selection')} disabled={!dragRect() || addingRegion}>Recognize area</button>
+                <button type="button" className="workspace-button" onClick={() => recognize('line')} disabled={!dragRect() || addingRegion}>Recognize line</button>
+              </div>
+              <p className="review-word-skip">
+                <b>Crop to area</b> re-OCRs only that box as the whole page (use <b>Show full page</b> to undo). <b>Recognize area/line</b> only previews text below without changing the page (you can copy or insert at caret).
+              </p>
             </div>
           )}
           <details className="review-disclosure">
