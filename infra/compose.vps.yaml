@@ -37,6 +37,8 @@ x-app-env: &app-env
   OCR_SERVICE_URL: http://ocr-service:8001
   REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
   NBAI_NUM_PROXIES: ${NBAI_NUM_PROXIES:-2}
+  # Empty -> default True when DEBUG=0 (production HTTPS); set 0 only for local HTTP trials.
+  NBAI_COOKIE_SECURE: ${NBAI_COOKIE_SECURE:-}
 
 x-data-volume: &data-volume
   - "${NBAI_DATA_BIND:-webdata}:/data"

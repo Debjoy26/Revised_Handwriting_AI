@@ -18,6 +18,20 @@ import os
 from django.db import connection, transaction
 
 
+# Narrow public-auth / account self-service endpoints that legitimately read or
+# write auth_user (login/signup/password reset/account deletion via MeView.delete).
+# Every document/page/job/export/spelling endpoint still runs under strict RLS.
+ACCOUNT_PATH_PREFIXES = (
+    "/api/login",
+    "/api/logout",
+    "/api/signup",
+    "/api/password",
+    "/api/verify-email",
+    "/api/csrf",
+    "/api/me",
+)
+
+
 class RlsMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
@@ -27,11 +41,15 @@ class RlsMiddleware:
             os.environ.get("NBAI_RLS_ENABLED", "0") != "1"
             or connection.vendor != "postgresql"
             or not request.path.startswith("/api/")
+            or request.path.startswith(ACCOUNT_PATH_PREFIXES)
         ):
             return self.get_response(request)
 
         u = getattr(request, "user", None)
         uid = str(u.pk) if (u is not None and u.is_authenticated) else ""
+        if not uid:
+            # Anonymous non-auth /api/ requests: data views enforce IsAuthenticated.
+            return self.get_response(request)
         try:
             with transaction.atomic():
                 with connection.cursor() as cur:

@@ -77,7 +77,7 @@ def enqueue_document(doc_id) -> list:
         cur = by_page.get(p.pk)
         if cur is None or cur.rev != p.prep_rev:
             obj = Job(
-                owner=doc.owner, page=p, document=doc, lane="ocr", kind="ocr_page",
+                owner_id=doc.owner_id, page=p, document_id=doc.pk, lane="ocr", kind="ocr_page",
                 priority=0, rev=p.prep_rev, payload={"_trace_id": tid}, status="queued",
             )
             to_create.append(obj)
@@ -148,7 +148,7 @@ def enqueue_auto_llm_jobs(page: Page) -> list:
     tid = _trace()
     new_jobs = [
         Job(
-            owner=page.document.owner, page=page, document=page.document,
+            owner_id=page.document.owner_id, page_id=page.pk, document_id=page.document_id,
             lane="llm", kind="region_reread", priority=0, rev=page.ocr_rev,
             payload={"idx": idx, "auto": True, "_trace_id": tid}, status="queued",
         )

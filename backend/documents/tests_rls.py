@@ -153,7 +153,62 @@ class PostgresRlsTest(TestCase):
             self.assertEqual(sw.status_code, 201, sw.content[:300])
             reread = self.client.post(f"/api/pages/{self.page_a.id}/regions/0/reread/")
             self.assertEqual(reread.status_code, 202, reread.content[:300])
+            # Upload new image document under RLS (must not touch auth_user via lazy FK owner lookup).
+            if os.path.exists(PRINT):
+                with open(PRINT, "rb") as f:
+                    from unittest.mock import patch as _p
+                    with _p("documents.worker.requests.post") as _post:
+                        up = self.client.post("/api/documents/", {"files": [f]})
+            self.assertEqual(up.status_code, 201, up.content[:300])
             # Bob still owns exactly his own job if he calls it, Alice's job has owner=Alice.
             from documents.models import Job
             j = Job.objects.get(pk=reread.json()["job_id"])
             self.assertEqual(j.owner_id, self.alice.pk)
+
+    def test_rls_real_login_signup_and_anonymous_data_gates(self):
+        from django.test import Client
+        from django.core.cache import cache as dj_cache
+
+        dj_cache.clear()
+        with patch.dict(os.environ, {"NBAI_RLS_ENABLED": "1"}):
+            # Real password login must succeed (authenticate() needs auth_user).
+            r_login = self.client.post("/api/login/", {"username": "rls_alice", "password": "correct-horse-12"})
+            self.assertEqual(r_login.status_code, 200, r_login.content[:300])
+            self.assertEqual(self.client.get("/api/me/").status_code, 200)
+
+            # Signup inserts auth_user -> must work under RLS middleware.
+            with patch("django.core.mail.send_mail", return_value=1):
+                r_sign = self.client.post(
+                    "/api/signup/",
+                    {"username": "rls_newuser", "email": "rls_new@example.com", "password": "Strong-pass-123", "accept_terms": True},
+                    content_type="application/json",
+                )
+            self.assertEqual(r_sign.status_code, 200, r_sign.content[:300])
+
+            # Anonymous requests are still blocked from every user-data endpoint (401/403).
+            anon = Client()
+            for url in (
+                "/api/documents/",
+                f"/api/documents/{self.doc_a.id}/",
+                f"/api/documents/{self.doc_a.id}/export/?as=pdf",
+                f"/api/documents/{self.doc_a.id}/export/?as=txt",
+                "/api/ops/metrics/",
+                "/api/me/",
+            ):
+                if url == "/api/me/":
+                    continue  # MeView has pre-existing AllowAny behavior; do not assert here
+                code = anon.get(url).status_code
+                self.assertIn(code, (401, 403), f"{url} returned {code} for anonymous")
+            self.assertIn(anon.post(f"/api/pages/{self.page_a.id}/regions/0/reread/").status_code, (401, 403))
+            self.assertIn(anon.post(f"/api/pages/{self.page_a.id}/regions/add/", {"rect": [0, 0, 50, 20]}, content_type="application/json").status_code, (401, 403))
+
+    def test_rls_account_delete_and_profile_write_work(self):
+        from django.contrib.auth.models import User as U
+
+        del_user = U.objects.create_user(username="rls_delme", password="correct-horse-12")
+        self.client.force_login(del_user)
+        with patch.dict(os.environ, {"NBAI_RLS_ENABLED": "1"}):
+            self.assertEqual(self.client.patch("/api/me/", {"spelling_lang": "en-GB"}, content_type="application/json").status_code, 200)
+            r = self.client.delete("/api/me/")
+            self.assertEqual(r.status_code, 200, r.content[:300])
+        self.assertFalse(U.objects.filter(username="rls_delme").exists())

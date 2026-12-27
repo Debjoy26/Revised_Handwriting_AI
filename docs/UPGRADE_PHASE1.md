@@ -43,6 +43,18 @@ Run on VPS: `nproc; free -h` to see vCPUs and RAM.
 - External HTTP/email timeouts: browser→API 30s (`fetchWithTimeout`, 120s uploads; timeouts never blind-retried), `lb`→backend connect 5s / read 120s, gunicorn `-t 60`, worker→`/ocr` 600s, worker→`/ocr-reread` 300s, worker→`/ocr-line` 180s, `/health` 3s, Ollama `urlopen` `NBAI_LLM_TIMEOUT_S`, and **SMTP `EMAIL_TIMEOUT` 10s** (`NBAI_EMAIL_TIMEOUT`, previously infinite). Recommended `.env` on CPU VPS: `NBAI_LLM_TIMEOUT_S=120` so a stuck LLM call fails/defers within 2 minutes instead of 5.
 - Tracing & p95: `X-Request-ID` (`trace_id`) in structured JSON logs propagates across web → `Job` → worker → `ocr-service`; staff-only `GET /api/ops/metrics/` exposes p50/p95/p99 + queue + circuit states. OpenTelemetry was intentionally not added by default (avoids extra collector RAM on CPU VPS); can be added later behind an optional profile if span waterfalls are wanted.
 
+## Local Docker trial on Windows (tested and passing)
+
+To run the full stack locally (without Ollama LLM to stay within ~3.7 GB Docker Desktop memory):
+- Use project name `nbaillocal` (so it never touches other projects) and a gitignored env file `infra/.env.localtest` (matched by `.gitignore` `.env.*`) containing `POSTGRES_PASSWORD`, `DJANGO_SECRET_KEY`, `API_DOMAIN=127.0.0.1,localhost`, `FRONTEND_URL=http://localhost:18080`, `NBAI_BACKEND_PUBLISH=127.0.0.1:18080`, `NBAI_PG_BIND=127.0.0.1:55433`, **`NBAI_COOKIE_SECURE=0`** (required over plain HTTP `http://` — production HTTPS defaults to `Secure=True` when unset), and small replica sizing (`NBAI_OCR_REPLICAS=1`, `NBAI_ORT_THREADS=2`, `NBAI_FG_REPLICAS=1`, `NBAI_WEB_REPLICAS=2`, `NBAI_WEB_WORKERS=1`).
+- Start:
+  ```powershell
+  docker compose -p nbaillocal -f infra/compose.vps.yaml --env-file infra/.env.localtest up -d --build
+  ```
+- API is then reachable via `lb` at `http://localhost:18080` (healthcheck `http://localhost:18080/api/csrf/`). If you rebuild only `backend` (`up -d --build --no-deps backend`), reload `lb` afterward (`docker compose ... exec -T lb nginx -s reload`) so it picks up new replica IPs.
+- Stop (keeps volumes): `docker compose -p nbaillocal -f infra/compose.vps.yaml --env-file infra/.env.localtest down` (never use `down -v` unless you intentionally want to wipe local Postgres data volumes).
+- `infra/deploy.sh` targets Ubuntu VPS paths (`/var/backups/...`) — run it on the VPS, not Git Bash on Windows.
+
 ## Cutover steps (ordered — do not skip step 3 or 4)
 
 ### Step 1 — Pre-upgrade safety snapshot on VPS

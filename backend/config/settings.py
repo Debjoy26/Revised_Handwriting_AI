@@ -30,8 +30,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "config.rls.RlsMiddleware",
     "config.idempotency.IdempotencyMiddleware",
+    "config.rls.RlsMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
 
@@ -118,7 +118,8 @@ CORS_ALLOWED_ORIGINS = [o for o in os.environ.get("CORS_ALLOWED_ORIGINS", FRONTE
 CORS_ALLOW_CREDENTIALS = True
 # Secure cookies & session expiration (env-overridable for local HTTP dev only).
 _COOKIE_SECURE_DEFAULT = "1" if (not DEBUG or FRONTEND_URL.startswith("https://")) else "0"
-SESSION_COOKIE_SECURE = os.environ.get("NBAI_COOKIE_SECURE", _COOKIE_SECURE_DEFAULT) == "1"
+_cs_raw = os.environ.get("NBAI_COOKIE_SECURE", "").strip().lower()
+SESSION_COOKIE_SECURE = (_cs_raw in ("1", "true", "yes")) if _cs_raw else _COOKIE_SECURE_DEFAULT
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 SESSION_COOKIE_SAMESITE = os.environ.get("NBAI_COOKIE_SAMESITE", "Lax")
 CSRF_COOKIE_SAMESITE = SESSION_COOKIE_SAMESITE

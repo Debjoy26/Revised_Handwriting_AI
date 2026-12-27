@@ -71,7 +71,10 @@ class IdempotencyMiddleware:
         try:
             response = self.get_response(request)
         except Exception:
-            IdempotencyRecord.objects.filter(pk=rec.pk, response_status__isnull=True).delete()
+            try:
+                IdempotencyRecord.objects.filter(pk=rec.pk, response_status__isnull=True).delete()
+            except Exception:
+                pass  # never mask the original view exception
             raise
 
         try:
