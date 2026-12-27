@@ -26,13 +26,16 @@ if [ -z "$OLD_IMAGE" ] || [ -z "$DATA_SRC" ]; then
 fi
 
 echo "0) Brief maintenance window: stop old backend so ZERO writes hit SQLite during export"
+# Tag a snapshot image of the exact old container code: `docker run` by bare untagged
+# sha256 fails on Docker with the containerd image store; a named tag always works.
 "${OLD_DC[@]}" stop backend || true
+docker commit "$OLD_BCID" nbai-old-code:cutover >/dev/null
 
-echo "1) Export old-schema SQLite using OLD backend image ORM (no source_pdf column queried)"
+echo "1) Export old-schema SQLite using OLD backend ORM (no source_pdf column queried)"
 docker run --rm \
   -v "$DATA_SRC:/data" \
   -e DATABASE_URL="sqlite:////data/db.sqlite3" \
-  "$OLD_IMAGE" \
+  nbai-old-code:cutover \
   python manage.py dumpdata \
     --exclude contenttypes --exclude auth.permission --exclude sessions.session \
     --format json -o /data/.pre_phase1_export.json
@@ -50,7 +53,7 @@ echo "3) Load export into Postgres (loaddata fills new fields like source_pdf wi
 
 echo "4) Verify User / Document / Page counts match between SQLite and Postgres"
 COUNTS_CODE='from django.contrib.auth.models import User; from documents.models import Document, Page; print("COUNTS", User.objects.count(), Document.objects.count(), Page.objects.count())'
-SQL_COUNTS="$(docker run --rm -v "$DATA_SRC:/data" -e DATABASE_URL="sqlite:////data/db.sqlite3" "$OLD_IMAGE" python manage.py shell -c "$COUNTS_CODE" | tr -d '\r' | grep '^COUNTS' || true)"
+SQL_COUNTS="$(docker run --rm -v "$DATA_SRC:/data" -e DATABASE_URL="sqlite:////data/db.sqlite3" nbai-old-code:cutover python manage.py shell -c "$COUNTS_CODE" | tr -d '\r' | grep '^COUNTS' || true)"
 PG_COUNTS="$("${DC[@]}" run --rm --no-deps backend python manage.py shell -c "$COUNTS_CODE" | tr -d '\r' | grep '^COUNTS' || true)"
 echo "SQLite:   $SQL_COUNTS"
 echo "Postgres: $PG_COUNTS"
