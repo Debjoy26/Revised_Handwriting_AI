@@ -143,7 +143,7 @@ exactly here. Keep it current as steps complete.
   - models bind: `/opt/nbai/models` (`sha256sum -c` all OK).
 
 ### Status checklist
-> **Phase 1 multi-user upgrade (Postgres + job queue + worker pools):** see **`docs/UPGRADE_PHASE1.md`** for the cutover runbook and **`docs/ROLLBACK.md`** for one-command rollback (`pre-phase1-stable` tag). The notes below describe the pre-Phase-1 single-process deployment.
+> **STATUS: Phase 1 + production hardening + Postgres RLS cutover COMPLETED on 2026-12-27.** The VPS now runs PostgreSQL 16, RLS, Redis, Docker nginx `lb` + 2 stateless backend replicas, fair `worker-fg`/`worker-llm` pools, automated 5-minute Postgres backups (root cron), and PDF export. **Use `docs/OPERATIONS.md` as the live production runbook** (cheat sheet, future `infra/deploy.sh` deploys, frontend uploads, backups, rollback). Historical cutover steps are in `docs/UPGRADE_PHASE1.md` and rollback details in `docs/ROLLBACK.md`. The notes below describe the pre-Phase-1 single-process deployment (kept for reference and rollback).
 
 **Client demo is essentially READY** (backend+frontend live over HTTPS, gunicorn, persistent
 data, OCR + every‑word region spelling, and real email via Resend). Postgres / more gunicorn
