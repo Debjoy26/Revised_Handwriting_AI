@@ -48,7 +48,7 @@ class JsonLogFormatter(logging.Formatter):
             "msg": record.getMessage(),
             "trace_id": tid,
         }
-        for extra in ("method", "path", "status", "ms", "user_id", "job_id", "kind", "lane", "queue_pos"):
+        for extra in ("method", "path", "status", "ms", "user_id", "job_id", "kind", "lane", "queue_pos", "route", "target_ms"):
             if hasattr(record, extra):
                 out[extra] = getattr(record, extra)
         if record.exc_info:

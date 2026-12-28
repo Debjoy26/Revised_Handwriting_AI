@@ -178,6 +178,9 @@ if _db:
         DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 MEDIA_ROOT = Path(os.environ.get("NBAI_MEDIA_ROOT", str(BASE_DIR / "media")))
 STATIC_ROOT = Path(os.environ.get("NBAI_STATIC_ROOT", str(BASE_DIR / "static")))
+# Activity-triggered backup dirty marker (host cron checks it every minute).
+BACKUP_TRIGGER_FILE = os.environ.get("NBAI_BACKUP_TRIGGER_FILE", "")
+P95_TARGET_MS = float(os.environ.get("NBAI_P95_TARGET_MS", "1000") or 1000)
 
 _media_bucket = os.environ.get("NBAI_MEDIA_S3_BUCKET", "").strip()
 if _media_bucket:

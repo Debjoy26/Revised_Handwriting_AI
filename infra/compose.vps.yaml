@@ -45,6 +45,9 @@ x-app-env: &app-env
   NBAI_NUM_PROXIES: ${NBAI_NUM_PROXIES:-2}
   # Empty -> default True when DEBUG=0 (production HTTPS); set 0 only for local HTTP trials.
   NBAI_COOKIE_SECURE: ${NBAI_COOKIE_SECURE:-}
+  # Activity dirty marker on shared /data mount -> host cron backup_if_dirty.sh backs up shortly after edits.
+  NBAI_BACKUP_TRIGGER_FILE: ${NBAI_BACKUP_TRIGGER_FILE:-/data/.nbai-backup-dirty}
+  NBAI_P95_TARGET_MS: ${NBAI_P95_TARGET_MS:-1000}
 
 x-data-volume: &data-volume
   - "${NBAI_DATA_BIND:-webdata}:/data"

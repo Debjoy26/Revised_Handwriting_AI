@@ -80,19 +80,59 @@ Notes:
 
 ---
 
-## 2. Automated backups (live and verified)
+## 2. Automated backups (local + activity-triggered + optional off-VPS)
 
-- **Cron entry installed for root** (verified with `crontab -l`):
+### Cron schedule (root crontab on VPS)
+The **5-minute baseline cron is already installed and verified**. To also enable **activity-triggered** backups (adds a cron entry; never removes existing entries):
+```
+*/5 * * * * /opt/nbai/infra/backup.sh >> /var/log/nbai-backup.log 2>&1
+* * * * * /opt/nbai/infra/backup_if_dirty.sh >> /var/log/nbai-backup.log 2>&1
+```
+
+### How activity-triggered backups close the 5-minute gap
+- Whenever user content changes — `Document`, `Page`, or `PersonalWord` created/updated/deleted, and when any background job (`ocr_page`, `pdf_ingest`, `region_reread`, etc.) finishes — the backend/worker touches the dirty marker file `/data/.nbai-backup-dirty` (`NBAI_BACKUP_TRIGGER_FILE` in `compose.vps.yaml`; on the host that is `/var/www/handwriting/data/.nbai-backup-dirty` or the Docker volume mount behind `/data`).
+- Once per minute, `infra/backup_if_dirty.sh` checks if that marker was modified **after `mirror/last_dump_started`** (the timestamp taken *before* `pg_dump` started). Only if there were writes does it run `backup.sh`.
+- **Result:** if nobody is editing, zero extra work happens. When users are active, their uploads/edits are backed up within **≤1 minute** (and you can run `bash infra/backup.sh` manually for an immediate point-in-time snapshot). Dumps **never** run inside web HTTP requests.
+- `backup.sh` uses **`flock`** (`/tmp/nbai-backup.lock`) so overlapping cron / dirty-trigger / pre-deploy runs never run two `pg_dump`s at once, and comparing marker mtime to dump *start* time guarantees an edit that committed mid-dump triggers a fresh dump next minute.
+
+### What `infra/backup.sh` writes locally
+- `/var/backups/nbai/mirror/pg.dump` — Postgres custom-format dump (`pg_dump -Fc`; verified readable via `pg_restore -l`).
+- `/var/backups/nbai/mirror/postgres.sql.gz` — gzipped plain SQL dump.
+- `/var/backups/nbai/db/pg-YYYYMMDD-HHMMSS.dump` — timestamped dumps (last **48** kept).
+- `/var/backups/nbai/mirror/media/` — media mirror via `rsync -a` (**without `--delete`**).
+- `/var/backups/nbai/mirror/env` — `.env` copy (`chmod 600`, **local only — never pushed to S3**).
+
+### Off-VPS push (survives total loss of the VPS) — opt-in via `.env`
+`infra/offsite_s3_push.py` is pure Python stdlib (no `pip` install needed on the VPS) and uploads to **any S3-compatible bucket** with AWS Signature V4. It is **disabled until `NBAI_BACKUP_S3_BUCKET` is set**. When enabled, every `backup.sh` run (manual, pre-deploy, dirty-trigger, or 5-min cron) also pushes `pg.dump` + `postgres.sql.gz` and incrementally syncs new/changed media files to the bucket (compared by size; **never deletes remote objects**).
+
+Add these to `/opt/nbai/.env` (keep `.env` permissions private):
+- **Cloudflare R2 example** (`AWS_DEFAULT_REGION=auto` is required by R2):
+  ```dotenv
+  NBAI_BACKUP_S3_BUCKET=nbai-private-backups
+  NBAI_BACKUP_S3_PREFIX=nbai-backups
+  NBAI_BACKUP_S3_ENDPOINT=https://<your-account-id>.r2.cloudflarestorage.com
+  AWS_DEFAULT_REGION=auto
+  AWS_ACCESS_KEY_ID=<r2-access-key-id>
+  AWS_SECRET_ACCESS_KEY=<r2-secret-access-key>
   ```
-  */5 * * * * /opt/nbai/infra/backup.sh >> /var/log/nbai-backup.log 2>&1
+- **AWS S3 example** (leave `NBAI_BACKUP_S3_ENDPOINT` blank):
+  ```dotenv
+  NBAI_BACKUP_S3_BUCKET=nbai-private-backups
+  NBAI_BACKUP_S3_PREFIX=nbai-backups
+  NBAI_BACKUP_S3_ENDPOINT=
+  AWS_DEFAULT_REGION=us-east-1
+  AWS_ACCESS_KEY_ID=<aws-access-key-id>
+  AWS_SECRET_ACCESS_KEY=<aws-secret-access-key>
   ```
-- **`infra/backup.sh`** (bash + `set -euo pipefail`, atomic `.tmp` → `mv` writes) writes:
-  - `/var/backups/nbai/mirror/pg.dump` — Postgres custom-format dump (`pg_dump -Fc`; verified readable via `pg_restore -l`, 185 TOC entries).
-  - `/var/backups/nbai/mirror/postgres.sql.gz` — gzipped plain SQL dump.
-  - `/var/backups/nbai/db/pg-YYYYMMDD-HHMMSS.dump` — timestamped dumps (last **48** kept).
-  - `/var/backups/nbai/mirror/media/` — media mirror via `rsync -a` (**without `--delete`**, so accidental deletions are not mirrored over backups).
-  - `/var/backups/nbai/mirror/env` — `.env` copy (`chmod 600`).
-- **Pre-deploy backups** are also taken automatically by `infra/deploy.sh` before any deploy into `/var/backups/nbai/deploy-backups/<timestamp>/` (`pg.dump` + `compose.vps.yaml` + `.env`).
+  Bucket should be private with Block Public Access on (enabling versioning + a lifecycle rule is recommended so overwritten `pg.dump` snapshots are retained historically).
+- **Safety behavior:** if off-VPS push fails (network hiccup, wrong credentials), `backup.sh` logs `WARNING: off-VPS S3 push failed` into `/var/log/nbai-backup.log` but **still succeeds and keeps local backups intact**. Local backups are never deleted by remote operations.
+
+- **Pre-deploy backups** are also taken automatically by `infra/deploy.sh` before any deploy into `/var/backups/nbai/deploy-backups/<timestamp>/` (`pg.dump` + `compose.vps.yaml` + `.env` + `images.tsv`).
+
+### Infra script test commands (runnable locally)
+- `backend/.venv/Scripts/python.exe -m unittest discover -s infra/tests` (S3 SigV4 vs `botocore` + push tests — run with `backend/.venv` python so `botocore` is installed for comparison)
+- `bash infra/tests/test_backup_scripts.sh` (mock-Docker backup + dirty-check + flock tests)
+- `bash infra/tests/test_deploy_script.sh` (stateful mock-Docker rolling deploy + auto-rollback tests)
 
 ---
 
@@ -105,7 +145,9 @@ Run compose commands on the VPS from `/opt/nbai` (alias for readability: `DC="do
 | Service health overview | `$DC ps` (or `docker ps --format 'table {{.Names}}\t{{.Status}}'`) |
 | View logs of a service | `$DC logs backend --tail 50` / `$DC logs worker-fg --tail 50` / `$DC logs ocr-service --tail 50` / `$DC logs lb --tail 30` |
 | Trace one user request/job end-to-end | Every request gets a `trace_id` (shown in frontend error as `[ref: <id>]` and returned in `X-Request-ID` header). Find it across all logs: `$DC logs --since 60m 2>&1 \| grep <trace_id>` — trace ID follows `Job.payload._trace_id` into worker logs and `X-Request-ID` into `ocr-service` logs. |
-| Live p50/p95/p99 latency, queue depth, breaker state, Redis health | Log in as a **staff/admin** user in browser → open `https://handwriting.maxdigitaltechnologies.com/api/ops/metrics/` (`cache_ok: true` = Redis healthy; regular users get 403) |
+| Live p50/p95/p99 latency, queue depth, breaker state, Redis health | Log in as a **staff/admin** user in browser → open `https://handwriting.maxdigitaltechnologies.com/api/ops/metrics/` (`cache_ok: true` = Redis healthy; regular users get 403). `p95_ok`/`p95_alerts` flag routes above `NBAI_P95_TARGET_MS` (default 1000ms) with >=`NBAI_P95_MIN_SAMPLES` (default 20) samples; breaches also log `latency.p95_above_target` warnings |
+| Run p95 load test (read-only GETs — safe on live site) | On VPS (or PC with Python): `cd /opt/nbai && python3 infra/load_test.py --base-url https://handwriting.maxdigitaltechnologies.com --username <user> --password '<pass>' --requests 60 --concurrency 5 --max-p95-ms 1500`. Exit `0` = pass, `1` = p95/error target missed, `2` = login/URL failed. Without `--username/--password` it tests anonymous `/api/csrf/` |
+| Run backup immediately / inspect backup log | `bash /opt/nbai/infra/backup.sh` and `tail -n 40 /var/log/nbai-backup.log` |
 | Check Ollama model loaded / RAM | `docker exec infra-ollama-1 ollama ps` (`ollama ps` empty after Ollama restart is normal; first re-read loads `qwen2.5vl:3b` in ~20–45s, then stays warm 30m) |
 | Restart one service safely | `$DC restart worker-llm` (for web replicas prefer `deploy.sh` or `$DC up -d --no-deps backend` followed by `$DC exec -T lb nginx -s reload`) |
 | Scale web replicas / OCR replicas | Edit values in `.env` (`NBAI_WEB_REPLICAS`, `NBAI_OCR_REPLICAS`, `NBAI_ORT_THREADS`), then `$DC up -d --no-deps --scale backend=<N> backend` and `$DC exec -T lb nginx -s reload` (remember `NBAI_OCR_REPLICAS × NBAI_ORT_THREADS` should stay near physical vCPUs — on 4 vCPU keep `NBAI_OCR_REPLICAS=1`) |
@@ -125,14 +167,34 @@ bash infra/deploy.sh        # deploys origin/main
 # or: bash infra/deploy.sh phase2-local-verified
 ```
 `infra/deploy.sh` performs:
-1. Immediate pre-deploy backup (`pg.dump` custom format + `.env` + `compose.vps.yaml` + media mirror) before touching code.
+1. Immediate pre-deploy backup (`pg.dump` custom format + `.env` + `compose.vps.yaml` + media mirror) **and pins old running image IDs** (`images.tsv` + `nbai-rollback/*` safety tags) before any build.
 2. `git checkout -B deploy-work <ref>` and **builds new images while old containers keep serving**.
 3. Runs **additive migrations** (`migrate` one-shot) before replacing web containers.
 4. Replaces workers gracefully (`SIGTERM` drain: in-flight jobs finish within `stop_grace_period: 120s`; crashed worker jobs reclaimed via lease heartbeats).
-5. Replaces `backend` replicas and runs graceful `lb` `nginx -s reload` (no connection drops).
-6. Runs a health gate (HTTP on `/api/csrf/`, DB check via `manage.py check --database default`, workers running, `lb` HTTP check).
-   - **On any command failure (`trap ERR`) or health gate failure:** it **automatically rolls back** to `OLD_SHA` and restores previous `compose.vps.yaml`.
-   - Use the default code rollback to preserve user writes. If the database itself needs recovery, follow the restore procedure below and verify the staged database before cutover.
+5. **Rolls `backend` web replicas ONE AT A TIME** behind `lb` (when `NBAI_WEB_REPLICAS>=2`, default 2):
+   - Stops **one** old replica gracefully (`docker stop -t 20` — `lb` fails over to remaining peer(s) with `proxy_connect_timeout 2s` and `proxy_next_upstream`).
+   - Creates **only the missing replica** via `up -d --no-deps --no-recreate` — healthy running peers are **never** recreated.
+   - Health-checks **the new container directly** (`/api/csrf/` + `manage.py check --database default`) **before stopping the next old replica**.
+   - Runs graceful `lb` `nginx -s reload` after each healthy replica so `lb` re-resolves Docker DNS container IPs without dropping connections.
+6. Runs a health gate (HTTP on `/api/csrf/`, DB check via `manage.py check --database default`, workers running, running web replica count >= 1, and `lb` HTTP `wget` check).
+   - **On any command failure (`trap ERR`) or health gate failure:** it **automatically rolls back** to `OLD_SHA` and previous `compose.vps.yaml`, **re-tags the saved previous image IDs** onto their original refs, and runs `up -d --no-build --remove-orphans` (**fast rollback in seconds — NO image rebuild**) plus graceful `lb` reload.
+   - By default DB restore on auto-rollback is **off** (additive migrations are backwards-safe, and not touching the DB protects rows users saved during the deploy). To also restore the pre-deploy DB snapshot on auto-rollback: `NBAI_AUTO_RESTORE_DB=1 bash infra/deploy.sh`.
+   - On success, rollback safety image tags are untagged.
+
+**One-time VPS activation of the new scripts & activity trigger** (after pulling commits):
+```bash
+cd /opt/nbai
+git pull --ff-only
+bash infra/deploy.sh            # rolls new backend code (dirty marker env + rolling deploy) using new deploy.sh
+# Add the 1-minute activity-triggered backup cron line (preserves existing 5-minute line):
+crontab -l 2>/dev/null > /tmp/nbai_ct || true
+grep -v 'backup_if_dirty.sh' /tmp/nbai_ct > /tmp/nbai_ct_new || true
+cat /tmp/nbai_ct >> /tmp/nbai_ct_new
+echo '* * * * * /opt/nbai/infra/backup_if_dirty.sh >> /var/log/nbai-backup.log 2>&1' >> /tmp/nbai_ct_new
+crontab /tmp/nbai_ct_new
+rm -f /tmp/nbai_ct /tmp/nbai_ct_new
+crontab -l
+```
 
 > Note: `deploy.sh` is for **Ubuntu VPS** (writes `/var/backups/...`), not Windows Git Bash.
 
@@ -157,8 +219,8 @@ Frontend is static files served by host nginx (not a container). Old content-has
    ```
    Both hashes must match. Hard-refresh browser with `Ctrl+Shift+R`.
 
-### Brotli note
-- `lb` gzips JSON responses (`gzip on`). For static assets on host nginx, `infra/nginx/brotli-static.conf` is ready — `gzip` works without extra modules; only uncomment `brotli` lines after verifying `nginx -V` shows `ngx_brotli` (then `nginx -t` before reload).
+### Compression note (Brotli intentionally dropped)
+- **Brotli was dropped by user decision (2026-12-28).** Gzip is enabled at `lb` for API/JSON (`gzip on`) and in the host-nginx gzip config for static assets (JS/CSS/JSON). Do not enable `ngx_brotli`; `infra/nginx/brotli-static.conf` is kept only as an unused reference file.
 
 ---
 
@@ -258,4 +320,4 @@ Used for pre-cutover verification. Config lives in gitignored `infra/.env.localt
 docker compose -p nbaillocal -f infra/compose.vps.yaml --env-file infra/.env.localtest up -d --build
 ```
 Stop (preserves local volumes): `docker compose -p nbaillocal -f infra/compose.vps.yaml --env-file infra/.env.localtest down` (never add `-v` unless intentionally wiping local DB).
-Test suites: 109/109 backend tests pass on PostgreSQL 16 + Redis 7 (`DATABASE_URL`/`REDIS_URL` env) and on SQLite (4 RLS-only tests skipped on SQLite); 27 `ocr-service` tests pass; `cd frontend && npm run build` passes.
+Test suites: 116 backend tests pass on SQLite (4 Postgres-RLS-only tests skipped on SQLite; run on PostgreSQL 16 + Redis 7 via `DATABASE_URL`/`REDIS_URL` env to execute them — 109/109 verified on Postgres 16 + Redis 7 before the 2026-12-28 additions); `infra/tests` suites pass (10 S3/botocore tests + 6 backup script scenarios + 3 mock-Docker deploy scenarios); 27 `ocr-service` tests pass; `cd frontend && npm run build` passes.

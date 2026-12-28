@@ -10,7 +10,7 @@ import django.core.files as django_files
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import LiveServerTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -417,6 +417,29 @@ class ObservabilityTest(BaseProdTest):
         stat = body["latency"]["GET /api/documents/"]
         self.assertGreaterEqual(stat["p95_ms"], stat["p50_ms"])
         self.assertGreaterEqual(stat["p95_ms"], 0)
+        self.assertIn("p95_target_ms", body)
+        self.assertIn("p95_alerts", body)
+        self.assertIsInstance(body["p95_ok"], bool)
+
+    def test_p95_target_alerts_flag_slow_routes_and_log_warning(self):
+        from config.observability import record_latency
+
+        cache.clear()
+        for _ in range(25):
+            record_latency("GET /api/slow-test/", 5000.0)
+            record_latency("GET /api/fast-test/", 20.0)
+        staff = User.objects.create_user(username="staff_p95", password="correct-horse-12", is_staff=True)
+        self.client.force_login(staff)
+        with self.assertLogs("nbai.ops", level="WARNING") as cm:
+            with override_settings(P95_TARGET_MS=1000.0):
+                m = self.client.get("/api/ops/metrics/")
+        self.assertEqual(m.status_code, 200)
+        body = m.json()
+        self.assertIn("GET /api/slow-test/", body["p95_alerts"])
+        self.assertNotIn("GET /api/fast-test/", body["p95_alerts"])
+        self.assertFalse(body["p95_ok"])
+        self.assertTrue(any("latency.p95_above_target" in line for line in cm.output))
+        cache.clear()
 
     def test_rollback_export_matches_0007_schema_whitelist_and_loads(self):
         from django.core.management import call_command
@@ -522,3 +545,138 @@ class InfraConfigTest(TestCase):
         # Zero-downtime order: build before migrate before web replacement.
         self.assertLess(txt.index("Step 2: fetch"), txt.index("Step 3: apply"))
         self.assertLess(txt.index("Step 3: apply"), txt.index("Step 5: update web replicas"))
+
+
+class BackupTriggerTest(TestCase):
+    """Activity dirty-marker: user content changes touch marker; I/O errors never break saves."""
+
+    def setUp(self):
+        from documents import backup_trigger
+        self.user = User.objects.create_user(username="bkt", password="pass-12345")
+        self.tmp = __import__("tempfile").TemporaryDirectory()
+        self.marker = os.path.join(self.tmp.name, ".nbai-backup-dirty")
+        backup_trigger._LAST_TOUCH = 0.0
+        self.addCleanup(self._reset)
+        self._bt = backup_trigger
+
+    def _reset(self):
+        self._bt._LAST_TOUCH = 0.0
+        self.tmp.cleanup()
+
+    def test_document_page_and_word_signals_touch_marker(self):
+        from documents.models import Document, Page
+        from spelling.models import PersonalWord
+
+        with override_settings(BACKUP_TRIGGER_FILE=self.marker):
+            self.assertFalse(os.path.exists(self.marker))
+            doc = Document.objects.create(owner=self.user, filename="a.png", kind="images")
+            self.assertTrue(os.path.exists(self.marker))
+
+            os.remove(self.marker)
+            self._bt._LAST_TOUCH = 0.0
+            page = Page.objects.create(document=doc, page_no=1, image="pages/x.png")
+            self.assertTrue(os.path.exists(self.marker))
+
+            os.remove(self.marker)
+            self._bt._LAST_TOUCH = 0.0
+            page.raw_text = "hello"
+            page.save(update_fields=["raw_text"])
+            self.assertTrue(os.path.exists(self.marker))
+
+            os.remove(self.marker)
+            self._bt._LAST_TOUCH = 0.0
+            PersonalWord.objects.create(user=self.user, word="hello")
+            self.assertTrue(os.path.exists(self.marker))
+
+            os.remove(self.marker)
+            self._bt._LAST_TOUCH = 0.0
+            page.delete()
+            self.assertTrue(os.path.exists(self.marker))
+
+    def test_unset_or_unwritable_trigger_never_raises(self):
+        from documents.models import Document
+
+        with override_settings(BACKUP_TRIGGER_FILE=""):
+            Document.objects.create(owner=self.user, filename="b.png", kind="images")
+        bad_path = os.path.join(self.tmp.name, "missing-subdir", "marker")
+        with override_settings(BACKUP_TRIGGER_FILE=bad_path):
+            Document.objects.create(owner=self.user, filename="c.png", kind="images")
+        self.assertFalse(os.path.exists(bad_path))
+
+    def test_compose_sets_trigger_file_for_web_and_workers(self):
+        import yaml
+        p = os.path.join(REPO_ROOT, "infra", "compose.vps.yaml")
+        if not os.path.exists(p):
+            self.skipTest("compose not present")
+        data = yaml.safe_load(open(p, encoding="utf-8").read())
+        app_env = data["x-app-env"]
+        self.assertEqual(app_env["NBAI_BACKUP_TRIGGER_FILE"], "${NBAI_BACKUP_TRIGGER_FILE:-/data/.nbai-backup-dirty}")
+
+
+@override_settings(SESSION_SAVE_EVERY_REQUEST=False)
+class LoadTestScriptTest(LiveServerTestCase):
+    """Runs infra/load_test.py against a real live Django HTTP server (CSRF + login + GETs).
+
+    SESSION_SAVE_EVERY_REQUEST is disabled only for this concurrent threaded test so
+    parallel GETs sharing one session cookie don't contend writing django_session on
+    SQLite's shared in-memory test DB. Production settings are unchanged.
+    """
+
+    host = "127.0.0.1"
+
+    def setUp(self):
+        cache.clear()
+        User.objects.create_user(username="loadtester", password="LoadPass-12345", is_active=True)
+        from django.contrib.sessions.models import Session
+        self.sessions_before = Session.objects.count()
+
+    def _load_script(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "nbai_load_test", os.path.join(REPO_ROOT, "infra", "load_test.py")
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_authenticated_load_test_passes_against_live_django(self):
+        import tempfile
+        mod = self._load_script()
+        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+            out_path = tf.name
+        self.addCleanup(lambda: os.path.exists(out_path) and os.remove(out_path))
+
+        rc = mod.main([
+            "--base-url", self.live_server_url,
+            "--username", "loadtester", "--password", "LoadPass-12345",
+            "--requests", "12", "--concurrency", "3", "--warmup", "2",
+            "--max-p95-ms", "15000", "--json-out", out_path,
+        ])
+        self.assertEqual(rc, 0)
+        report = json.loads(open(out_path, encoding="utf-8").read())
+        self.assertTrue(report["ok"])
+        self.assertEqual(len(report["endpoints"]), 2)
+        for ep in report["endpoints"]:
+            self.assertEqual(ep["count"], 12)
+            self.assertEqual(ep["non2xx_count"], 0)
+            self.assertIn("p95_ms", ep)
+            self.assertGreater(ep["p95_ms"], 0)
+        from django.contrib.sessions.models import Session
+        self.assertEqual(Session.objects.count(), self.sessions_before, "load test should log out and clean up its session")
+
+    def test_p95_target_breach_and_bad_credentials_exit_codes(self):
+        mod = self._load_script()
+        rc_breach = mod.main([
+            "--base-url", self.live_server_url,
+            "--username", "loadtester", "--password", "LoadPass-12345",
+            "--requests", "5", "--concurrency", "2", "--warmup", "0",
+            "--max-p95-ms", "0",
+        ])
+        self.assertEqual(rc_breach, 1)
+
+        rc_bad_login = mod.main([
+            "--base-url", self.live_server_url,
+            "--username", "loadtester", "--password", "wrong-password",
+            "--requests", "5",
+        ])
+        self.assertEqual(rc_bad_login, 2)
