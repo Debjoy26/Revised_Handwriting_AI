@@ -25,7 +25,6 @@ export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: stri
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
-  const input = useRef<HTMLInputElement>(null);
   const uploading = useRef(false);
 
   // Debounce search input (300ms) so each keystroke doesn't fire an API request.
@@ -114,15 +113,16 @@ export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: stri
         <div className="library-upload-content">
           <h2 id="upload-heading">Upload handwritten pages</h2>
           <p>Choose one PDF or a batch of JPG, PNG, or HEIC images.</p>
-          <input ref={input} type="file" accept={acceptedFiles} multiple hidden disabled={busy} aria-label="Upload documents"
-            onChange={(event) => {
-              const files = Array.from(event.currentTarget.files ?? []);
-              event.currentTarget.value = '';
-              upload(files);
-            }} />
           <div className="library-upload-actions">
-            <button type="button" className="workspace-button library-upload-button" disabled={busy}
-              onClick={() => input.current?.click()}>{busy ? 'Uploading…' : 'Choose files'}</button>
+            <label className="workspace-button library-upload-button">
+              <input type="file" accept={acceptedFiles} multiple disabled={busy}
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = '';
+                  upload(files);
+                }} />
+              {busy ? 'Uploading…' : 'Choose files'}
+            </label>
             <span className="library-drop-hint" role="status">{dragging ? 'Drop to upload' : 'or drop files here'}</span>
           </div>
         </div>
