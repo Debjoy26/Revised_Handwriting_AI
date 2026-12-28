@@ -272,12 +272,24 @@ class ResendVerificationView(views.APIView):
 
 class MeView(views.APIView):
     def _profile(self, user):
+        import time as _time
         import uuid as _uuid
+        from django.db import IntegrityError
         from .models import Profile
-        profile, _ = Profile.objects.get_or_create(
-            user=user, defaults={"tenant_id": str(_uuid.uuid4())}
-        )
-        return profile
+
+        # Concurrent first-time /api/me/ calls for the same user can race the lazy
+        # get_or_create INSERT: if another transaction hasn't committed yet when our
+        # UNIQUE constraint fires, re-select briefly after it commits instead of 500ing.
+        for attempt in range(3):
+            try:
+                profile, _ = Profile.objects.get_or_create(
+                    user=user, defaults={"tenant_id": str(_uuid.uuid4())}
+                )
+                return profile
+            except IntegrityError:
+                if attempt == 2:
+                    raise
+                _time.sleep(0.03)
 
     def get(self, request):
         from .permissions import user_role
@@ -285,7 +297,9 @@ class MeView(views.APIView):
         p = self._profile(request.user)
         return Response({
             "username": request.user.username,
+            "email": request.user.email or "",
             "role": user_role(request.user),
+            "date_joined": request.user.date_joined.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "spelling_enabled": p.spelling_enabled,
             "spelling_lang": p.spelling_lang,
         })

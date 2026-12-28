@@ -1122,7 +1122,116 @@ body:has(.workspace) {
   }
 }
 
+/* Account details page */
+.account-back {
+  margin-bottom: 0.85rem;
+}
+
+.account-heading h1 {
+  font-size: clamp(2rem, 3.6vw, 3.25rem);
+}
+
+.account-card {
+  max-width: 46rem;
+  margin-bottom: 1.25rem;
+  padding: clamp(1.1rem, 2.5vw, 1.75rem);
+  border: 1px solid var(--workspace-line);
+  border-radius: 0.85rem;
+  background: var(--workspace-surface);
+}
+
+.account-card h2 {
+  margin: 0 0 0.9rem;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.account-fields {
+  display: grid;
+  margin: 0;
+}
+
+.account-field {
+  display: grid;
+  grid-template-columns: minmax(7.5rem, 11rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  padding: 0.85rem 0;
+}
+
+.account-field + .account-field {
+  border-top: 1px solid var(--workspace-line);
+}
+
+.account-field dt {
+  color: var(--workspace-muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.account-field dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0;
+  color: var(--workspace-ink);
+  font-size: 0.98rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.workspace .account-value-code {
+  padding: 0.18rem 0.45rem;
+  border-radius: 0.35rem;
+  background: #f1f2ee;
+  color: var(--workspace-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.workspace .account-copy {
+  min-height: 1.85rem;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.78rem;
+}
+
+.account-empty-value {
+  color: var(--workspace-muted);
+  font-weight: 500;
+}
+
+.account-note {
+  margin: 0.95rem 0 0;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--workspace-line);
+  color: var(--workspace-muted);
+  font-size: 0.83rem;
+  line-height: 1.55;
+}
+
+.account-help-card p {
+  max-width: 38rem;
+  margin: 0 0 1rem;
+  color: var(--workspace-muted);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.account-skeleton {
+  display: grid;
+  gap: 0.9rem;
+  padding: 0.5rem 0;
+}
+
 @media (max-width: 650px) {
+  .account-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.3rem;
+    padding: 0.75rem 0;
+  }
   .workspace .library-search {
     width: 100%;
   }

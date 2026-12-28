@@ -7,9 +7,9 @@ import { computeRegionSpans, replaceInSpan, shiftSpans, applyServerDelta, type S
 import { EvalPanel } from './Eval';
 import { Auth, Forgot, Reset, Verify } from './Auth';
 import { Documents } from './Documents';
-import { DocumentStatus, Workspace, type AccountActions } from './Workspace';
+import { AccountPanel, DocumentStatus, Workspace, type AccountActions } from './Workspace';
 
-type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string; uploadNotice?: string } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string } | { name: 'verify'; uid: string; token: string } | { name: 'privacy' } | { name: 'terms' } | { name: 'notfound' };
+type View = { name: 'auth' } | { name: 'list' } | { name: 'detail'; id: string; uploadNotice?: string } | { name: 'account' } | { name: 'forgot' } | { name: 'reset'; uid: string; token: string } | { name: 'verify'; uid: string; token: string } | { name: 'privacy' } | { name: 'terms' } | { name: 'notfound' };
 
 function parseHash(): View | null {
   const h = window.location.hash;
@@ -23,6 +23,7 @@ function parseHash(): View | null {
     }
   }
   if (h === '#/forgot') return { name: 'forgot' };
+  if (h === '#/account') return { name: 'account' };
   if (h && h !== '#' && h !== '#/') return { name: 'notfound' };
   return null;
 }
@@ -774,7 +775,12 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
     return !anyDirty || confirm('You have unsaved edits. Leave without saving?');
   }
   const back = () => { if (canLeave()) onBack(); };
-  const workspace = { ...account, onDocuments: back, onLogout: async () => { if (canLeave()) await account.onLogout(); } };
+  const workspace = {
+    ...account,
+    onDocuments: back,
+    onAccount: () => { if (canLeave()) account.onAccount?.(); },
+    onLogout: async () => { if (canLeave()) await account.onLogout(); },
+  };
 
   async function copyCombined() {
     setErr('');
@@ -955,6 +961,10 @@ export function App() {
     window.location.hash = '';
     setView({ name: 'list' });
   }
+  function goAccount() {
+    window.location.hash = '#/account';
+    setView({ name: 'account' });
+  }
   const viewKey = view.name + (view.name === 'detail' ? ':' + view.id : view.name === 'reset' || view.name === 'verify' ? ':' + view.uid : '');
   const wrapView = (node: React.ReactNode) => <div key={viewKey} className="app-view-transition">{node}</div>;
   const legal = view.name === 'privacy' ? <Privacy /> :
@@ -982,7 +992,14 @@ export function App() {
       onDone={goHome} signedIn={authed} />
   );
   if (!authed) return wrapView(<Auth onDone={() => { setAuthed(true); goHome(); }} />);
-  const account = { onLogout: quit, onDeleteAccount: deleteAccount };
+  const account = { onLogout: quit, onDeleteAccount: deleteAccount, onAccount: goAccount };
+  if (view.name === 'account') {
+    return wrapView(
+      <Workspace {...account} onDocuments={goHome}>
+        <AccountPanel onDocuments={goHome} onLogout={quit} />
+      </Workspace>
+    );
+  }
   if (view.name === 'detail') {
     return wrapView(<Detail key={view.id} id={view.id} account={account} uploadNotice={view.uploadNotice} onBack={goHome} />);
   }
