@@ -36,6 +36,24 @@ DEPLOY_FINISHED=0
 
 log() { echo "[deploy $(date -u +%H:%M:%S)] $*"; }
 
+# Read a KEY from .env safely (never executes .env) so --scale matches compose `deploy.replicas`.
+dotenv_get() {
+  local key="$1" v=""
+  if [ -f .env ]; then
+    v="$(sed -n "s/^[[:space:]]*${key}=//p" .env | tail -n1 | tr -d '\r' | sed "s/^[\"']//;s/[\"']$//")"
+  fi
+  printf '%s' "$v"
+}
+
+env_or_dotenv() {
+  local name="$1"
+  local def="$2"
+  local v="${!name:-}"
+  if [ -z "$v" ]; then v="$(dotenv_get "$name")"; fi
+  if [ -z "$v" ]; then v="$def"; fi
+  printf '%s' "$v"
+}
+
 # --- automatic rollback (pre-built images, no --build) ----------------------
 auto_rollback() {
   if [ "$ROLLING_BACK" -eq 1 ] || [ "$DEPLOY_FINISHED" -eq 1 ]; then
@@ -128,9 +146,12 @@ log "Step 3: apply backward-compatible migrations (old web keeps serving)"
 
 # --- 4. workers & OCR services (graceful worker drain) ----------------------
 log "Step 4: roll workers (graceful drain) and OCR service replicas"
+FG_REP="$(env_or_dotenv NBAI_FG_REPLICAS 2)"
+LLM_REP="$(env_or_dotenv NBAI_LLM_REPLICAS 1)"
+log "Worker target replicas from env/.env: worker-fg=$FG_REP worker-llm=$LLM_REP"
 "${DC[@]}" up -d --no-deps ocr-service
-"${DC[@]}" up -d --no-deps --remove-orphans --scale worker-fg="${NBAI_FG_REPLICAS:-2}" worker-fg
-"${DC[@]}" up -d --no-deps --remove-orphans --scale worker-llm="${NBAI_LLM_REPLICAS:-1}" worker-llm
+"${DC[@]}" up -d --no-deps --remove-orphans --scale worker-fg="$FG_REP" worker-fg
+"${DC[@]}" up -d --no-deps --remove-orphans --scale worker-llm="$LLM_REP" worker-llm
 
 # --- helpers for rolling web replicas ---------------------------------------
 reload_lb() {
@@ -153,7 +174,7 @@ wait_container_healthy() {
 }
 
 # --- 5. web replicas behind lb + graceful nginx reload (ONE AT A TIME) ------
-WEB_REP="${NBAI_WEB_REPLICAS:-2}"
+WEB_REP="$(env_or_dotenv NBAI_WEB_REPLICAS 2)"
 log "Step 5: update web replicas (target=$WEB_REP) behind load balancer, rolling one at a time"
 # NOTE: always pass --no-deps to `up lb` — lb depends_on backend in compose, so `up lb`
 # without --no-deps would recreate BOTH backend replicas at once (breaks zero-downtime).

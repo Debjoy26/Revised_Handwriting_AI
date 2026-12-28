@@ -129,15 +129,20 @@ def enqueue_auto_llm_jobs(page: Page) -> list:
 
     skip_re = re.compile(r"\S{3,}")
     max_cap = os.environ.get("NBAI_LLM_MAX_LINES", "").strip()
-    max_lines = max(1, int(max_cap)) if max_cap.isdigit() else 500
-    wanted = []
+    max_lines = max(1, int(max_cap)) if max_cap.isdigit() else 24
+    candidates = []
     for idx, reg in enumerate(page.regions or []):
-        if len(wanted) >= max_lines:
-            break
         if reg.get("llmText"):
             continue
         if skip_re.search(str(reg.get("text", "") or "")):
-            wanted.append(idx)
+            # Auto-read low-confidence / uncertain lines first within the budget so
+            # AI helps where it matters most without flooding CPU with certain lines.
+            low = bool(reg.get("lowConfidence")) or (
+                isinstance(reg.get("recScore"), (int, float)) and reg.get("recScore") < 0.5
+            )
+            candidates.append((0 if low else 1, idx))
+    candidates.sort()
+    wanted = [idx for _low, idx in candidates[:max_lines]]
     if not wanted:
         return []
     # One query for existing active jobs on this page instead of N dedupe SELECTs.
@@ -252,8 +257,20 @@ def _ocr_page(page) -> tuple:
     """Returns (status, raw_text, regions) for CURRENT prep. No DB writes.
 
     Transient failures (network error, 5xx, 429, invalid JSON) raise RuntimeError
-    so the job queue retries them; permanent 4xx/413 return outcome 'failed'.
+    so the job queue retries them with backoff; permanent 4xx raise NonRetryableJobError
+    so the exact reason is recorded in Job.error and Document.error.
     """
+    def _detail() -> str:
+        txt = (getattr(r, "text", "") or "").strip()
+        if not txt:
+            try:
+                b = r.json()
+                if isinstance(b, dict) and b.get("detail"):
+                    txt = str(b["detail"])
+            except Exception:
+                pass
+        return " ".join(txt.split())[:220]
+
     with page.image.open("rb") as f:
         original = f.read()
     try:
@@ -271,13 +288,14 @@ def _ocr_page(page) -> tuple:
     except requests.RequestException as e:
         record_failure("ocr_http")
         raise RuntimeError(f"ocr transport error: {e}") from e
-    if r.status_code in (413, 400, 415, 422):
-        return "failed", "", []
     if r.status_code >= 500 or r.status_code == 429:
         record_failure("ocr_http")
-        raise RuntimeError(f"ocr service transient status {r.status_code}")
+        d = _detail()
+        raise RuntimeError(f"ocr service transient status {r.status_code}" + (f": {d}" if d else ""))
     if r.status_code >= 400:
-        return "failed", "", []
+        record_failure("ocr_http")
+        d = _detail()
+        raise NonRetryableJobError(f"ocr rejected image (HTTP {r.status_code})" + (f": {d}" if d else ""))
     record_success("ocr_http")
     try:
         body = r.json()
@@ -309,7 +327,18 @@ def _reconcile_document(doc_id) -> None:
     ok = sum(1 for p in current if p.status in ("recognized", "no_text"))
     failed = sum(1 for p in current if p.status == "failed")
     doc.status = "ready" if ok else "failed"
-    doc.error = "" if ok else f"all {failed} page(s) failed"
+    if ok:
+        doc.error = ""
+    else:
+        last_err = (
+            Job.objects.filter(document_id=doc_id, kind__in=("ocr_page", "pdf_ingest"), status="failed")
+            .exclude(error="").order_by("-finished_at", "-created_at")
+            .values_list("error", flat=True).first()
+            or ""
+        )
+        reason = " ".join(last_err.split())[:220]
+        doc.error = (f"Recognition failed on {failed} of {len(current)} page(s). "
+                     + (reason if reason else "Please try Re-extract."))[:360]
     doc.save(update_fields=["status", "error"])
 
 

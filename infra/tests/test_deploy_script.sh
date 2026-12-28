@@ -372,7 +372,7 @@ EOF
   touch "$root/state/events.log" "$root/state/web_running_samples.log"
 
   # Non-interactive env backup script runs real backup.sh: give mock docker ps/exec support for it too.
-  echo "POSTGRES_PASSWORD=testpw" > "$root/repo/.env"
+  printf 'POSTGRES_PASSWORD=testpw\nNBAI_FG_REPLICAS=1\nNBAI_LLM_REPLICAS=1\nNBAI_WEB_REPLICAS=2\n' > "$root/repo/.env"
   (cd "$root/repo" && git init -q && git config user.email t@t.local && git config user.name test && git add -A && git commit -qm init)
 }
 
@@ -383,8 +383,9 @@ run_case() {
   build_world "$root"
 
   set +e
+  # Do NOT export NBAI_*_REPLICAS in shell env: deploy.sh must read .env (worker-fg=1 in .env).
   (cd "$root/repo" && PATH="$root/bin:$PATH" MOCK_STATE="$root/state" NBAI_DEPLOY_BACKUP_ROOT="$root/backups" \
-      NBAI_FG_REPLICAS=2 NBAI_LLM_REPLICAS=1 NBAI_WEB_REPLICAS=2 "$@" bash infra/deploy.sh HEAD > "$root/deploy.out" 2>&1)
+      "$@" bash infra/deploy.sh HEAD > "$root/deploy.out" 2>&1)
   local rc=$?
   set -e
   echo "$rc" > "$WORK/rc_$name"
@@ -394,7 +395,7 @@ run_case() {
 
 # --- Case 1: clean rolling deploy --------------------------------------------
 run_case happy env
-[ "$(cat "$WORK/rc_happy")" = "0" ] || { echo "FAIL happy deploy exit code not 0"; exit 1; }
+[ "$(cat "$WORK/rc_happy")" = "0" ] || { echo "FAIL happy deploy exit code not 0:"; cat "$(cat "$WORK/last_root_happy")/deploy.out"; exit 1; }
 HAPPY_ROOT=$(cat "$WORK/last_root_happy")
 grep -q "Deploy SUCCESS" "$HAPPY_ROOT/deploy.out" || { echo "FAIL happy deploy did not succeed"; cat "$HAPPY_ROOT/deploy.out"; exit 1; }
 
@@ -411,6 +412,10 @@ rows = [l.split("\t") for l in (state / "containers.tsv").read_text().splitlines
 web = [r for r in rows if r[1] == "backend" and r[4] == "1"]
 assert len(web) == 2, f"expected 2 running backend replicas, got {len(web)}"
 assert all(r[3] == "sha_NEW" for r in web), f"web not on new image: {web}"
+
+# worker-fg must respect .env NBAI_FG_REPLICAS=1 (never silently scale to 2 from bash default).
+fg = [r for r in rows if r[1] == "worker-fg" and r[4] == "1"]
+assert len(fg) == 1, f"expected worker-fg count 1 from .env, got {len(fg)}: {fg}"
 
 events = (state / "events.log").read_text().splitlines()
 # Build must precede ANY backend container stop/recreate.

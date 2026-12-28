@@ -172,6 +172,8 @@ services:
       <<: *app-env
       NBAI_AUTO_LLM_PASS: ${NBAI_AUTO_LLM_PASS:-1}
       NBAI_OCR_QUOTA: ${NBAI_OCR_QUOTA:-30/min}
+      NBAI_JOB_MAX_ATTEMPTS: ${NBAI_JOB_MAX_ATTEMPTS:-4}
+      NBAI_JOB_RETRY_BASE_S: ${NBAI_JOB_RETRY_BASE_S:-5}
     volumes: *data-volume
     depends_on:
       db:
@@ -197,6 +199,8 @@ services:
       <<: *app-env
       NBAI_AUTO_LLM_PASS: ${NBAI_AUTO_LLM_PASS:-1}
       NBAI_LLM_MAX_LINES: ${NBAI_LLM_MAX_LINES:-}
+      NBAI_JOB_MAX_ATTEMPTS: ${NBAI_JOB_MAX_ATTEMPTS:-4}
+      NBAI_JOB_RETRY_BASE_S: ${NBAI_JOB_RETRY_BASE_S:-5}
     volumes: *data-volume
     depends_on:
       db:

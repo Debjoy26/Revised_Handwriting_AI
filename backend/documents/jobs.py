@@ -34,6 +34,7 @@ def _int_env(name: str, default: int) -> int:
 LEASE_SECONDS = _int_env("NBAI_JOB_LEASE_SECONDS", 180)
 HEARTBEAT_SECONDS = min(30, max(3, LEASE_SECONDS // 4))
 MAX_ATTEMPTS = max(1, _int_env("NBAI_JOB_MAX_ATTEMPTS", 2))
+RETRY_BASE_SECONDS = max(0, _int_env("NBAI_JOB_RETRY_BASE_S", 5))
 
 
 def cap_for_lane(lane: str) -> int:
@@ -248,10 +249,16 @@ def fail_job(job_id, error: str, retryable: bool = True) -> None:
     if j is None or j["status"] != "running":
         return
     if retryable and j["attempts"] < MAX_ATTEMPTS:
-        Job.objects.filter(pk=job_id, status="running").update(status="queued", started_at=None, error=str(error)[:2000])
+        # Exponential backoff (5s, 10s, 20s... by default) so retries don't fire
+        # instantly into an `ocr-service` container that is still restarting.
+        backoff = min(120.0, float(RETRY_BASE_SECONDS) * (2 ** max(0, j["attempts"] - 1))) if RETRY_BASE_SECONDS else 0.0
+        Job.objects.filter(pk=job_id, status="running").update(
+            status="queued", started_at=None, error=str(error)[:2000],
+            not_before=(now + timedelta(seconds=backoff)) if backoff > 0 else None,
+        )
     else:
         Job.objects.filter(pk=job_id, status="running").update(
-            status="failed", finished_at=now, error=str(error)[:2000]
+            status="failed", finished_at=now, not_before=None, error=str(error)[:2000]
         )
 
 

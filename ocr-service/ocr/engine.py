@@ -129,19 +129,30 @@ class OcrEngine:
             quads = db_post.boxes_from_bitmap(np.asarray(prob, dtype=np.float32), w, h)
             polys = [q[0] for q in quads]
             scores = [q[1] for q in quads]
-            lines = []
-            crops = []
-            for poly in polys:
-                crop, _rot = imageops.rotate_crop(bgr, np.asarray(poly, dtype=np.float64))
-                crops.append(crop)
-                rec_in, _iw = rec_pre.preprocess(crop)
-                logits = self.rec.run(None, {"x": rec_in})[0][0]
-                lines.append(self._decode(np.asarray(logits, dtype=np.float32)))
+            # Memory discipline: do NOT accumulate full-res crops in a list when HTR
+            # re-read is disabled (crops are only used by HTR below). On dense pages
+            # with thousands of contours, holding every crop can OOM-kill this container.
+            # Also isolate per-region failures so one degenerate contour never 500s a page.
+            decoded_items = []
+            for idx, (poly, score) in enumerate(zip(polys, scores)):
+                try:
+                    crop, _rot = imageops.rotate_crop(bgr, np.asarray(poly, dtype=np.float64))
+                    rec_in, _iw = rec_pre.preprocess(crop)
+                    logits = self.rec.run(None, {"x": rec_in})[0][0]
+                    dec = self._decode(np.asarray(logits, dtype=np.float32))
+                    decoded_items.append((poly, score, dec, crop if self.htr is not None else None))
+                    del crop, rec_in
+                except Exception as exc:
+                    import sys
+                    box_hint = np.asarray(poly).round(0).tolist() if poly is not None else None
+                    print(f"skipping bad region #{idx}: {type(exc).__name__}: {str(exc)[:120]} poly={box_hint}",
+                          file=sys.stderr, flush=True)
             # L2: low-rec-score lines are kept and flagged, never silently dropped.
             items = [
-                (polys[i], scores[i], lines[i], lines[i][1] < DROP_SCORE or lines[i][2])
-                for i in range(len(polys))
+                (poly, sc, dec, dec[1] < DROP_SCORE or dec[2])
+                for (poly, sc, dec, _c) in decoded_items
             ]
+            kept_crops = [c for (_p, _s, _d, c) in decoded_items]
             regions = []
             combined_parts = []
             region_crop_idx = []
@@ -171,7 +182,7 @@ class OcrEngine:
                     if not regions[r_idx]["lowConfidence"]:
                         continue
                     try:
-                        htr_text, htr_score = self.htr.reread(crops[c_idx])
+                        htr_text, htr_score = self.htr.reread(kept_crops[c_idx])
                     except Exception:
                         continue
                     regions[r_idx]["htrText"] = htr_text

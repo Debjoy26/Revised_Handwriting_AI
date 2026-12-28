@@ -314,6 +314,12 @@ SQL
 
 ---
 
+### OCR OOM / restart incident safeguards (2026-12-28 fix)
+- **`ocr-service` peak RAM fix (`ocr/engine.py`):** `recognize()` previously appended every full-resolution line crop into `crops` even when HTR re-read was off (`NBAI_HTR != 1`) — on a single noisy/dense page with hundreds/thousands of contours that could blow past `OCR_MEM_LIMIT=2g` and get SIGKILLed by cgroup OOM (symptoms: `/ocr` connections drop with `RemoteDisconnected` and no HTTP 500 logged, `ocr-service` `RestartCount` climbs, other jobs hit `Connection refused`/DNS errors and fail). Now crops are only retained when `htr` is enabled, each region is isolated (`try/except` skips one bad contour without failing the page), and `rec_pre` caps extreme aspect stretch (`NBAI_REC_MAX_RATIO` default `40`).
+- **Retry backoff + attempts:** `fail_job` requeues retryable failures with exponential backoff (`NBAI_JOB_RETRY_BASE_S` default `5` → 5s/10s/20s `not_before`) so retries wait for a restarting `ocr-service`. `worker-fg` and `worker-llm` set `NBAI_JOB_MAX_ATTEMPTS` default `4` in `compose.vps.yaml` (overridable in `.env`).
+- **Auto AI read stays ON (`NBAI_AUTO_LLM_PASS=1` default)** but `enqueue_auto_llm_jobs` now enqueues **low-confidence / low-`recScore` lines first** within `NBAI_LLM_MAX_LINES` (unset default `24`; manual Re-read is unaffected and always priority 10). On a CPU-only VPS keep `NBAI_LLM_MAX_LINES` modest (e.g. 12–24) rather than 200 so Ollama doesn't saturate CPU for hours per page.
+- **Clear failure messages:** `worker.py` keeps `ocr-service` HTTP error detail in `Job.error` and `Document.error` (`Recognition failed on X of Y page(s). <reason>`) so failed pages explain the actual reason; `deploy.sh` reads `NBAI_*_REPLICAS` from `.env` for `--scale` (never doubles `worker-fg` from a bash default).
+
 ## 7. Local Docker trial reference (on Windows PC)
 
 Used for pre-cutover verification. Config lives in gitignored `infra/.env.localtest` (`NBAI_COOKIE_SECURE=0` for plain HTTP on `localhost:18080`, small replica sizing). Run:

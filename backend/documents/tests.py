@@ -852,26 +852,87 @@ class JobQueueFairnessTest(TestCase):
 
     def test_ocr_transient_retry_and_exhaustion_never_stuck(self):
         import requests as req_lib
-        from documents import worker
+        from django.utils import timezone
+        from datetime import timedelta
+        from documents import worker, jobs as jobs_mod
         from documents.models import Job
 
         worker.enqueue_document(self.doc_a.pk)
         with patch("documents.worker.requests.post", side_effect=[req_lib.ConnectionError("boom"), FakeResp(200, OCR_OK)]):
             worker.run_jobs_once(lanes=["ocr"])
+            # After attempt 1 failure, retry is queued WITH backoff (not fired instantly).
+            j = Job.objects.filter(lane="ocr", page=self.page_a).first()
+            self.assertEqual(j.status, "queued")
+            self.assertIsNotNone(j.not_before)
+            self.assertGreater(j.not_before, timezone.now())
+            # Simulate backoff elapsing, then retry succeeds.
+            Job.objects.filter(pk=j.pk).update(not_before=timezone.now() - timedelta(seconds=1))
+            worker.run_jobs_once(lanes=["ocr"])
         self.page_a.refresh_from_db()
         self.assertEqual(self.page_a.status, "recognized")
-        j = Job.objects.filter(lane="ocr", page=self.page_a).first()
+        j.refresh_from_db()
         self.assertEqual(j.status, "done")
         self.assertEqual(j.attempts, 2)
 
         worker.enqueue_document(self.doc_b.pk)
         with patch("documents.worker.requests.post", side_effect=req_lib.ConnectionError("down")):
-            worker.run_jobs_once(lanes=["ocr"])
+            for _ in range(jobs_mod.MAX_ATTEMPTS):
+                worker.run_jobs_once(lanes=["ocr"])
+                Job.objects.filter(page=self.page_b).exclude(status="failed").update(
+                    not_before=timezone.now() - timedelta(seconds=1)
+                )
         self.page_b.refresh_from_db()
         self.doc_b.refresh_from_db()
         self.assertEqual(self.page_b.status, "failed")
         self.assertEqual(self.doc_b.status, "failed")
+        self.assertIn("Recognition failed", self.doc_b.error)
+        self.assertIn("down", self.doc_b.error)
         self.assertFalse(Job.objects.filter(page=self.page_b, status__in=("queued", "running")).exists())
+
+    def test_ocr_4xx_and_5xx_error_details_recorded_and_not_retried_on_4xx(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        from documents import worker, jobs as jobs_mod
+        from documents.models import Job
+
+        # 5xx: error detail from ocr-service body preserved in Job.error and Document.error.
+        worker.enqueue_document(self.doc_a.pk)
+        with patch("documents.worker.requests.post", return_value=FakeResp(500, {"detail": "recognition_failed: MemoryError"})):
+            for _ in range(jobs_mod.MAX_ATTEMPTS):
+                worker.run_jobs_once(lanes=["ocr"])
+                Job.objects.filter(page=self.page_a).exclude(status="failed").update(
+                    not_before=timezone.now() - timedelta(seconds=1)
+                )
+        self.doc_a.refresh_from_db()
+        j = Job.objects.filter(page=self.page_a).first()
+        self.assertEqual(j.status, "failed")
+        self.assertIn("MemoryError", j.error)
+        self.assertIn("MemoryError", self.doc_a.error)
+
+        # 4xx: rejected permanently on attempt 1 (no retries) with exact upstream detail.
+        worker.enqueue_document(self.doc_b.pk)
+        with patch("documents.worker.requests.post", return_value=FakeResp(413, {"detail": "image_pixels_exceeded"})) as post:
+            worker.run_jobs_once(lanes=["ocr"])
+            self.assertEqual(post.call_count, 1)
+        jb = Job.objects.filter(page=self.page_b).first()
+        self.assertEqual(jb.status, "failed")
+        self.assertEqual(jb.attempts, 1)
+        self.assertIn("image_pixels_exceeded", jb.error)
+        self.page_b.refresh_from_db()
+        self.assertEqual(self.page_b.status, "failed")
+
+    def test_auto_llm_prioritizes_low_confidence_regions_first(self):
+        import os
+        from documents import worker
+        self.page_a.regions = [
+            {"polygon": [[0, 0], [50, 0], [50, 20], [0, 20]], "text": "clear handwriting here", "recScore": 0.99, "lowConfidence": False},
+            {"polygon": [[0, 30], [50, 30], [50, 50], [0, 50]], "text": "blurry word", "recScore": 0.30, "lowConfidence": True},
+        ]
+        self.page_a.save(update_fields=["regions"])
+        with patch.dict(os.environ, {"NBAI_AUTO_LLM_PASS": "1", "NBAI_LLM_MAX_LINES": "24"}, clear=False):
+            jobs = worker.enqueue_auto_llm_jobs(self.page_a)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0].payload["idx"], 1, "low-confidence line should get auto LLM first")
 
     def test_runworker_command_once(self):
         from django.core.management import call_command
