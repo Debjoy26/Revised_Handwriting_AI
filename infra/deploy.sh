@@ -155,8 +155,10 @@ wait_container_healthy() {
 # --- 5. web replicas behind lb + graceful nginx reload (ONE AT A TIME) ------
 WEB_REP="${NBAI_WEB_REPLICAS:-2}"
 log "Step 5: update web replicas (target=$WEB_REP) behind load balancer, rolling one at a time"
+# NOTE: always pass --no-deps to `up lb` — lb depends_on backend in compose, so `up lb`
+# without --no-deps would recreate BOTH backend replicas at once (breaks zero-downtime).
 if grep -q '^  lb:' infra/compose.vps.yaml; then
-  "${DC[@]}" up -d lb
+  "${DC[@]}" up -d --no-deps lb
 fi
 
 if [ "$WEB_REP" -lt 2 ]; then
@@ -215,7 +217,7 @@ fi
 
 # Ensure lb runs and resolves latest replica IPs (graceful reload drops no connections).
 if grep -q '^  lb:' infra/compose.vps.yaml; then
-  "${DC[@]}" up -d lb
+  "${DC[@]}" up -d --no-deps lb
   reload_lb
 fi
 

@@ -172,6 +172,7 @@ bash infra/deploy.sh        # deploys origin/main
 3. Runs **additive migrations** (`migrate` one-shot) before replacing web containers.
 4. Replaces workers gracefully (`SIGTERM` drain: in-flight jobs finish within `stop_grace_period: 120s`; crashed worker jobs reclaimed via lease heartbeats).
 5. **Rolls `backend` web replicas ONE AT A TIME** behind `lb` (when `NBAI_WEB_REPLICAS>=2`, default 2):
+   - Brings `lb` up with `up -d --no-deps lb` — never `up -d lb` without `--no-deps`, because `lb`'s `depends_on: backend` would otherwise recreate both web replicas simultaneously.
    - Stops **one** old replica gracefully (`docker stop -t 20` — `lb` fails over to remaining peer(s) with `proxy_connect_timeout 2s` and `proxy_next_upstream`).
    - Creates **only the missing replica** via `up -d --no-deps --no-recreate` — healthy running peers are **never** recreated.
    - Health-checks **the new container directly** (`/api/csrf/` + `manage.py check --database default`) **before stopping the next old replica**.

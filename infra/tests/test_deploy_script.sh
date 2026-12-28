@@ -244,6 +244,7 @@ def main():
     if sub == "up":
         recreate = "--no-recreate" not in rest
         no_build = "--no-build" in rest
+        no_deps = "--no-deps" in rest
         scales = {}
         targets = []
         idx = 0
@@ -266,7 +267,14 @@ def main():
             if a in SERVICES:
                 targets.append(a)
             idx += 1
-        log_event(f"COMPOSE_UP targets={targets} recreate={recreate} no_build={no_build}")
+        # Simulate Compose depends_on expansion: `up lb` without --no-deps also touches
+        # its dependency `backend` (and db/redis/migrate) — just like real Docker Compose v2!
+        if not no_deps:
+            if "lb" in targets:
+                for dep in ("backend", "db", "redis", "migrate"):
+                    if dep not in targets:
+                        targets.append(dep)
+        log_event(f"COMPOSE_UP targets={targets} recreate={recreate} no_build={no_build} no_deps={no_deps}")
         if not targets:
             targets = ["db", "redis", "backend", "lb", "worker-fg", "worker-llm", "ocr-service"]
 
@@ -420,8 +428,13 @@ created = [e.split()[1] for e in between if e.startswith("UP_NORECREATE_CREATE")
 assert created, f"created replacement missing between stops: {between}"
 assert any(e == f"WEB_HEALTH_OK {created[0]}" for e in between), f"new replica NOT health-checked before next old stop: {between}"
 
-# Never recreate-all on backend during rolling.
+# Never recreate-all on backend during rolling (including via lb depends_on!).
 assert not any(e.startswith("UP_RECREATE_OLD") and "svc=backend" in e for e in events), f"unexpected recreate-all of web: {events}"
+
+# Every `up` touching `lb` after Step 2 MUST pass --no-deps (otherwise depends_on recreates web!).
+for e in events:
+    if e.startswith("COMPOSE_UP") and "'lb'" in e:
+        assert "no_deps=True" in e, f"up targeting lb without --no-deps found: {e}"
 print("PASS Case 1: rolling deploy kept min_running_web =", min_web, "and ended with 2 healthy sha_NEW replicas")
 EOF
 
