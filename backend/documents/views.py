@@ -5,6 +5,7 @@ Raw OCR is immutable. PATCH may only write edited_text.
 import pymupdf  # PyMuPDF (note: `import fitz` is deprecated upstream)
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.db import transaction
 from rest_framework import generics, permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -161,6 +162,7 @@ class DocumentListCreate(generics.ListCreateAPIView):
         log(request, "document_created", f'{resp.data.get("id")} {resp.data.get("filename", "")}')
         return resp
 
+    @transaction.atomic
     def perform_create(self, serializer):
         files = self.request.FILES.getlist("files")
         if not files:

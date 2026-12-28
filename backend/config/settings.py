@@ -179,6 +179,22 @@ if _db:
 MEDIA_ROOT = Path(os.environ.get("NBAI_MEDIA_ROOT", str(BASE_DIR / "media")))
 STATIC_ROOT = Path(os.environ.get("NBAI_STATIC_ROOT", str(BASE_DIR / "static")))
 
+_media_bucket = os.environ.get("NBAI_MEDIA_S3_BUCKET", "").strip()
+if _media_bucket:
+    STORAGES = {
+        "default": {
+            "BACKEND": "config.storage.DurableMediaStorage",
+            "OPTIONS": {
+                "bucket_name": _media_bucket,
+                "region_name": os.environ.get("AWS_DEFAULT_REGION") or None,
+                "file_overwrite": False,
+                "default_acl": None,
+                "querystring_auth": True,
+            },
+        },
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    }
+
 
 # Structured JSON logging with UTC timestamps + trace_id on every line.
 LOGGING = {

@@ -1,0 +1,13 @@
+[Unit]
+Description=Loopback SSH tunnel from the Handwriting AI recovery host to primary PostgreSQL
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nbai-tunnel
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:55432:127.0.0.1:5433 nbai-primary
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

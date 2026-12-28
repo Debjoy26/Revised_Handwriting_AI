@@ -332,6 +332,21 @@ class UploadTest(TestCase):
         buf.write(b"not-a-real-image-body")
         self.bad_png = buf.getvalue()
 
+    def test_failed_file_save_rolls_back_document_and_pages(self):
+        from documents.models import Document, Page
+
+        image_storage = Page._meta.get_field("image").storage
+        with (
+            open(PRINT, "rb") as first,
+            open(PRINT, "rb") as second,
+            patch.object(image_storage, "save", side_effect=["pages/first.png", OSError("media unavailable")]),
+            self.assertRaisesRegex(OSError, "media unavailable"),
+        ):
+            self.client.post("/api/documents/", {"files": [first, second]})
+
+        self.assertFalse(Document.objects.filter(owner=self.user).exists())
+        self.assertFalse(Page.objects.filter(document__owner=self.user).exists())
+
     def test_skip_bad_files(self):
         from django.core.files.uploadedfile import SimpleUploadedFile
         bad = SimpleUploadedFile("corrupt.png", self.bad_png, content_type="image/png")

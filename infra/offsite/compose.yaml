@@ -1,0 +1,33 @@
+name: nbai-offsite
+
+services:
+  standby:
+    image: postgres:16-alpine
+    # The persistent SSH tunnel listens on the backup host's loopback interface.
+    network_mode: host
+    user: postgres
+    restart: unless-stopped
+    environment:
+      PGDATA: /var/lib/postgresql/data
+      PGPASSFILE: /run/nbai-replication.pgpass
+    volumes:
+      - type: bind
+        source: ${NBAI_STANDBY_DATA_DIR:?Set the seeded standby data directory}
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NBAI_STANDBY_PASSFILE:?Set the standby password file}
+        target: /run/nbai-replication.pgpass
+        read_only: true
+        bind:
+          create_host_path: false
+    # A missing, unseeded, or promoted volume must never start as a fresh primary.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test "$$(cat "$$PGDATA/PG_VERSION")" = 16
+        test -f "$$PGDATA/standby.signal"
+        exec postgres -c listen_addresses=127.0.0.1 -c port=5434
+
