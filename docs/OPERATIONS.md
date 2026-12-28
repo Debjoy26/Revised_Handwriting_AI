@@ -323,6 +323,22 @@ SQL
 - **Auto AI read stays ON (`NBAI_AUTO_LLM_PASS=1` default)** but `enqueue_auto_llm_jobs` now enqueues **low-confidence / low-`recScore` lines first** within `NBAI_LLM_MAX_LINES` (unset default `24`; manual Re-read is unaffected and always priority 10). On a CPU-only VPS keep `NBAI_LLM_MAX_LINES` modest (e.g. 12–24) rather than 200 so Ollama doesn't saturate CPU for hours per page.
 - **Clear failure messages:** `worker.py` keeps `ocr-service` HTTP error detail in `Job.error` and `Document.error` (`Recognition failed on X of Y page(s). <reason>`) so failed pages explain the actual reason; `deploy.sh` reads `NBAI_*_REPLICAS` from `.env` for `--scale` (never doubles `worker-fg` from a bash default).
 
+### Public `/admin` lockdown, session expiry, and user-facing UX (2026-12-28)
+- **`/admin` public lockdown (`ADMIN_LOCKDOWN` / `NBAI_ADMIN_LOCKDOWN=1` in `compose.vps.yaml`):**
+  - Anonymous visitors and non-staff users visiting `/admin` or `/admin/*` get **HTTP 404** (`HttpResponseNotFound` — no Django admin login page is exposed publicly).
+  - **How to open Django admin as owner/admin:** log in through the **main site login form** (`/`) using your staff/superuser account, then open `/admin` directly — `AdminLockdownMiddleware` sees your active staff session and lets you through to Django admin. Log out and `/admin` returns 404 again.
+  - **Optional IP allowlist for extra protection:** set `NBAI_ADMIN_ALLOWED_IPS` in VPS `.env` to comma-separated client IPs (e.g. `NBAI_ADMIN_ALLOWED_IPS=203.0.113.10`), then `bash infra/deploy.sh`. Both conditions must pass (staff session AND allowed IP). Client IP extraction honors `NBAI_NUM_PROXIES` (`2` on VPS) so clients cannot spoof `X-Forwarded-For` by prepending fake IPs (tested).
+- **How browser session expiry works (verified against `SessionStore`):**
+  - Sessions are **stored in Postgres** (`django_session`, shared by both web replicas); browser holds only an opaque `sessionid` cookie (`Secure` on HTTPS, `HttpOnly`, `SameSite=Lax`).
+  - **Default ("Keep me signed in" checked, `remember=True`):** idle timeout of **14 days** (`SESSION_COOKIE_AGE` / `NBAI_SESSION_COOKIE_AGE`); `SESSION_SAVE_EVERY_REQUEST=True` refreshes both cookie and DB `expire_date` on every request, so active users stay signed in and inactive sessions expire after 14 idle days.
+  - **"Keep me signed in" unchecked (`remember=False` → `session.set_expiry(0)`):** cookie is a browser-session cookie (`Max-Age`/`Expires` omitted — cleared when the browser fully closes); server DB row carries a 14-day fallback `expire_date` (sliding on requests while open).
+  - **Immediate invalidation:** Logout calls `logout(request)` which deletes/flushes the session row in Postgres; password change/reset invalidates existing sessions via Django's session auth-hash check; account deletion cascades sessions.
+- **User-facing errors & debug cleanliness:** `frontend/src` contains zero `console.*` calls and zero `.message` references — all UI errors go through `api.friendlyErrorMessage()` / `friendlyMessage()` returning plain, generic sentences (never HTTP status codes, stack/worker strings, URLs, or `[ref: ...]` tags). Request IDs are still generated and stored on `ApiError.requestId` for logs/server debugging. Frontend accuracy/reference UI (`EvalPanel`) was removed from the frontend (backend `/eval/` API remains untouched).
+- **Ignore falsely detected regions (`POST /api/pages/<id>/regions/<idx>/ignore/`):**
+  - Stores `regions[idx]["ignored"] = true` in existing `regions` JSON (same pattern as `llmText`) — **no DB migration**, `raw_text` stays 100% immutable, and `0007` rollback whitelist is unaffected.
+  - Removes that region's span from `edited_text` (deterministic span locator shared with region-add; handles repeated words and full-line newlines cleanly) so transcripts, Combined view, TXT/CSV/JSON exports and **Download PDF** exclude ignored regions. Even when **all** regions on a page are ignored, exports stay empty instead of falling back to `raw_text`.
+  - Reversible from **Ignored regions → Restore** in the UI. Ignored regions are skipped by Re-read ALL, manual/auto AI re-reads and auto LLM fan-out. **Restore raw text** clears all ignored flags and restores full `raw_text`.
+
 ## 7. Local Docker trial reference (on Windows PC)
 
 Used for pre-cutover verification. Config lives in gitignored `infra/.env.localtest` (`NBAI_COOKIE_SECURE=0` for plain HTTP on `localhost:18080`, small replica sizing). Run:

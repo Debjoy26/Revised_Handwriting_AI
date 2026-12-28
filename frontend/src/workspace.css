@@ -1052,7 +1052,21 @@ body:has(.workspace) {
 }
 
 @media (hover: none) {
-  .library-drop-hint {
+.review-ignored-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.review-ignored-label {
+  color: var(--workspace-muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.library-drop-hint {
     display: none;
   }
 }

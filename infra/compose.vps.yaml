@@ -48,6 +48,10 @@ x-app-env: &app-env
   # Activity dirty marker on shared /data mount -> host cron backup_if_dirty.sh backs up shortly after edits.
   NBAI_BACKUP_TRIGGER_FILE: ${NBAI_BACKUP_TRIGGER_FILE:-/data/.nbai-backup-dirty}
   NBAI_P95_TARGET_MS: ${NBAI_P95_TARGET_MS:-1000}
+  # Lock public /admin: only already-signed-in staff/superuser sessions can open it (everyone else gets 404).
+  # Optional comma-separated IP allowlist (client IPs as seen through proxies) for extra restriction.
+  NBAI_ADMIN_LOCKDOWN: ${NBAI_ADMIN_LOCKDOWN:-1}
+  NBAI_ADMIN_ALLOWED_IPS: ${NBAI_ADMIN_ALLOWED_IPS:-}
 
 x-data-volume: &data-volume
   - "${NBAI_DATA_BIND:-webdata}:/data"

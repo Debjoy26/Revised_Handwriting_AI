@@ -23,4 +23,5 @@ urlpatterns = [
     path("pages/<uuid:pk>/regions/add/", views.PageRegionAdd.as_view()),
     path("pages/<uuid:pk>/regions/<int:idx>/crop/", views.PageRegionCrop.as_view()),
     path("pages/<uuid:pk>/regions/<int:idx>/reread/", views.PageRegionReread.as_view()),
+    path("pages/<uuid:pk>/regions/<int:idx>/ignore/", views.PageRegionIgnore.as_view()),
 ]

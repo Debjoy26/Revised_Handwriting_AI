@@ -46,6 +46,13 @@ function errorMessage(error: unknown, fallback: string) {
       ? `Too many attempts. Try again in ${error.retryAfter} seconds.`
       : 'Too many attempts. Wait a moment and try again.';
   }
+  const code = error.response?.code;
+  if (code === 'invalid' || error.response?.detail === 'invalid credentials') {
+    return 'Incorrect username or password. Please try again.';
+  }
+  if (code === 'unverified' || String(error.response?.detail || '').includes('not verified')) {
+    return 'Please verify your email address before signing in. Check your inbox for the verification link.';
+  }
   const fields = { detail: '', username: 'Username', email: 'Email address', password: 'Password', accept_terms: '' };
   for (const [field, label] of Object.entries(fields)) {
     const value = error.response?.[field];

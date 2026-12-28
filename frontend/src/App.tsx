@@ -4,7 +4,6 @@ import * as api from './api';
 import { NotFound, Privacy, Terms } from './Legal';
 import { RegionSpelling, SpellingPanel, SpellingPrefs } from './Spelling';
 import { computeRegionSpans, replaceInSpan, shiftSpans, applyServerDelta, type Span } from './regionSpans';
-import { EvalPanel } from './Eval';
 import { Auth, Forgot, Reset, Verify } from './Auth';
 import { Documents } from './Documents';
 import { AccountPanel, DocumentStatus, Workspace, type AccountActions } from './Workspace';
@@ -58,6 +57,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   const [localRegions, setLocalRegions] = useState<any[]>(page.regions || []);
   const [cropRev, setCropRev] = useState(0);
   const [addingRegion, setAddingRegion] = useState(false);
+  const [ignoreBusy, setIgnoreBusy] = useState(false);
   const imgRef = React.useRef<HTMLImageElement>(null);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
   const abortRef = React.useRef<AbortController | null>(null);
@@ -110,19 +110,19 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       onDirty(page.id, false);
       onPages(); // refresh the document so Combined/Export see the saved text
     } catch (e: any) {
-      setErr(e.message);
+      setErr(api.friendlyErrorMessage(e, 'We could not save your changes. Please try again.'));
     } finally {
       setSaving(false);
     }
   }
   async function restoreRaw() {
-    if (saving || !confirm('Restore raw OCR text and replace your current edits?')) return;
+    if (saving || !confirm('Restore original OCR text? This replaces your transcript edits and clears any ignored regions.')) return;
     setErr('');
     setSaving(true);
     try {
       const p = await api.restorePage(page.id);
       const restored = p.edited_text || '';
-      spansRef.current = computeRegionSpans(restored, baseRegions.map((r) => String(r?.text || '')));
+      spansRef.current = computeRegionSpans(restored, (p.regions || baseRegions).map((r: any) => String(r?.text || '')));
       textRef.current = restored;
       setText(restored);
       setSaved(true);
@@ -130,9 +130,40 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       onDirty(page.id, false);
       onPages(); // refresh the document so Combined/Export see the restored text
     } catch (e: any) {
-      setErr(e.message);
+      setErr(api.friendlyErrorMessage(e, 'We could not restore the original text. Please try again.'));
     } finally {
       setSaving(false);
+    }
+  }
+  async function setRegionIgnoredAt(serverIdx: number, ignore: boolean) {
+    if (ignoreBusy) return;
+    setIgnoreBusy(true);
+    setErr('');
+    const baseText = page.edited_text || '';
+    const prevLocalText = textRef.current;
+    try {
+      const updated = await api.ignoreRegion(page.id, serverIdx, ignore);
+      const regs = updated.regions || [];
+      const serverText = updated.edited_text || '';
+      const userTypedMeanwhile = textRef.current !== prevLocalText;
+      const hasUnsaved = userTypedMeanwhile || dirty;
+      const merged = applyServerDelta(baseText, serverText, textRef.current);
+      spansRef.current = computeRegionSpans(merged, regs.map((r: any) => String(r?.text || '')));
+      textRef.current = merged;
+      setText(merged);
+      setSaved(!hasUnsaved);
+      onDirty(page.id, hasUnsaved);
+      setLocalRegions(regs);
+      setTextRev((r) => r + 1);
+      setCropRev((r) => r + 1);
+      if (ignore && selIdx === serverIdx) setSelIdx(null);
+      if (!hasUnsaved) onPages();
+    } catch (e: any) {
+      setErr(api.friendlyErrorMessage(e, ignore
+        ? 'We could not ignore that region. Please try again.'
+        : 'We could not restore that region. Please try again.'));
+    } finally {
+      setIgnoreBusy(false);
     }
   }
   async function reextract() {
@@ -142,13 +173,14 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       setSelIdx(null);
       onPrep();
     } catch (e: any) {
-      if (!String(e.message).includes('409')) setErr(e.message);
+      if (e?.status !== 409) setErr(api.friendlyErrorMessage(e, 'We could not start re-extraction. Please try again.'));
     }
   }
   async function copyText(t: string) {
     try {
-      await navigator.clipboard.writeText(t);    } catch (e: any) {
-      setErr('copy failed: ' + e.message);
+      await navigator.clipboard.writeText(t);
+    } catch {
+      setErr('Could not copy automatically — you can select the text and copy it manually.');
     }
   }
   function safeReplace(start: number, end: number, token: string, rep: string) {
@@ -185,7 +217,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       span = computeRegionSpans(cur, regions.map((r) => String(r?.text || '')))[i];
     }
     if (!isValid(span)) {
-      setErr(`Region ${i + 1}'s original text is no longer in the transcript. Nothing was replaced — edit the transcript directly or click Restore raw text.`);
+      setErr('That region’s original text is no longer in the transcript. Nothing was changed — you can edit the transcript directly or click Restore raw text.');
       return;
     }
     const done = replaceInSpan(cur, span!, rep);
@@ -224,7 +256,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
         }
       }
     } catch (e: any) {
-      if (!String(e?.name).includes('Abort')) setErr(String(e.message || e));
+      if (!String(e?.name).includes('Abort')) setErr(api.friendlyErrorMessage(e, 'We could not re-read this region. Please try again.'));
     } finally {
       setRereadingIdxs((prev) => prev.filter((x) => x !== i));
     }
@@ -261,7 +293,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
             if (j.result?.region) updates.push({ idx, poly: polyByIndex[idx], region: j.result.region });
           } else if (j.status === 'failed' || j.status === 'cancelled') {
             pending.delete(j.id);
-            setErr(String(j.error || 'A re-read job failed'));
+            setErr('Some regions could not be re-read right now. Please try again later.');
           }
         }
         if (updates.length) {
@@ -278,10 +310,10 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
         const doneCount = items.length - pending.size;
         setAllProgress(`Re-read ${doneCount} of ${items.length} regions… (keep editing freely)`);
       }
-    } catch (e: any) {
-      setErr(String(e.message || e));
-    } finally {
-      setRereadingAll(false);
+      } catch (e: any) {
+        setErr(api.friendlyErrorMessage(e, 'We could not re-read the regions. Please try again.'));
+      } finally {
+        setRereadingAll(false);
       setAllProgress(null);
     }
   }
@@ -293,7 +325,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       setSelIdx(null);
       onPrep();
     } catch (e: any) {
-      if (!String(e.message).includes('409')) setErr(e.message);
+      if (e?.status !== 409) setErr(api.friendlyErrorMessage(e, 'We could not update the page. Please try again.'));
     }
   }
   async function applyStraighten() {
@@ -303,7 +335,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       setSelIdx(null);
       onPrep();
     } catch (e: any) {
-      if (!String(e.message).includes('409')) setErr(e.message);
+      if (e?.status !== 409) setErr(api.friendlyErrorMessage(e, 'We could not update the page. Please try again.'));
     }
   }
   async function reset() {
@@ -314,7 +346,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       setSelIdx(null);
       onPrep();
     } catch (e: any) {
-      if (!String(e.message).includes('409')) setErr(e.message);
+      if (e?.status !== 409) setErr(api.friendlyErrorMessage(e, 'We could not update the page. Please try again.'));
     }
   }
   function pos(clientX: number, clientY: number) {
@@ -336,7 +368,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
   }
   async function applyCrop() {
     const r = dragRect();
-    if (!r) { setErr('drag a larger rectangle'); return; }
+    if (!r) { setErr('Please draw a slightly larger box on the page.'); return; }
     setErr('');
     try {
       await api.updatePrep(page.id, { crop: r });
@@ -345,22 +377,21 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       setSelIdx(null);
       onPrep();
     } catch (e: any) {
-      if (!String(e.message).includes('409')) setErr(e.message);
+      if (e?.status !== 409) setErr(api.friendlyErrorMessage(e, 'We could not update the page. Please try again.'));
     }
   }
   async function recognize(kind: 'selection' | 'line') {
     const r = dragRect();
-    if (!r) { setErr('drag a rectangle on the image first (Select area)'); return; }
+    if (!r) { setErr('Please draw a box on the image first (Select area).'); return; }
     setErr('');
-    setSelResult({ kind, pending: true, text: 'Reading in the background… (you can keep editing)', ms: 0 });
+    setSelResult({ kind, pending: true, text: 'Reading your selection in the background…', ms: 0 });
     try {
-      const t0 = performance.now();
       const sub = await api.recognizeRect(page.id, kind, r);
       const out = await api.pollJob(sub.job_id, { signal: abortRef.current?.signal });
-      setSelResult({ kind, ...out, ms: Math.round(performance.now() - t0) });
+      setSelResult({ kind, ...out, pending: false });
     } catch (e: any) {
       setSelResult(null);
-      setErr(e.message);
+      setErr(api.friendlyErrorMessage(e, 'We could not read that area. Please try again.'));
     }
   }
   /** Recover OCR-missed handwriting WITHOUT cropping the page. Submits async job
@@ -368,7 +399,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
    * insertion into the CURRENT transcript (preserving anything typed meanwhile). */
   async function addMissed(kind: 'line' | 'selection') {
     const r = dragRect();
-    if (!r) { setErr('Drag a rectangle around the missed line first (Select area).'); return; }
+    if (!r) { setErr('Please draw a box around the missed line first (Select area).'); return; }
     setAddingRegion(true);
     setErr('');
     const beforeText = textRef.current;
@@ -417,10 +448,10 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
         onPages();
       } catch (e: any) {
         setBgNotice('');
-        setErr(String(e.message || e));
+        setErr(api.friendlyErrorMessage(e, 'We could not add that region. Please try again.'));
       }
     } catch (e: any) {
-      setErr(String(e.message || e));
+      setErr(api.friendlyErrorMessage(e, 'We could not add that region. Please try again.'));
     } finally {
       setAddingRegion(false);
     }
@@ -433,7 +464,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
       setDrag(null);
       onPrep();
     } catch (e: any) {
-      if (!String(e.message).includes('409')) setErr(e.message);
+      if (e?.status !== 409) setErr(api.friendlyErrorMessage(e, 'We could not update the page. Please try again.'));
     }
   }
   async function moveDir(dir: 'up' | 'down') {
@@ -441,7 +472,7 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     try {
       await api.movePage(docId, page.id, dir);
     } catch (e: any) {
-      setErr(e.message);
+      setErr(api.friendlyErrorMessage(e, 'We could not move that page. Please try again.'));
       return;
     }
     onPages();
@@ -452,13 +483,16 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
     try {
       await api.deletePage(page.id);
     } catch (e: any) {
-      setErr(e.message);
+      setErr(api.friendlyErrorMessage(e, 'We could not remove that page. Please try again.'));
       return;
     }
     onDirty(page.id, false);
     onPages();
   }
-  const sel = selIdx !== null ? regions[selIdx] : null;
+  const visibleEntries = regions.map((r, i) => ({ r, i })).filter(({ r }) => !r?.ignored);
+  const ignoredEntries = regions.map((r, i) => ({ r, i })).filter(({ r }) => !!r?.ignored);
+  const selPos = selIdx !== null ? visibleEntries.findIndex((x) => x.i === selIdx) : -1;
+  const sel = selPos >= 0 ? visibleEntries[selPos].r : null;
   const transcriptId = 'transcript-' + page.id;
   return (
     <section id={'page-' + page.page_no} className="review-page" aria-labelledby={'page-heading-' + page.id}>
@@ -510,10 +544,10 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
               />
               {nat.w > 0 && (
                 <svg viewBox={`0 0 ${nat.w} ${nat.h}`} className="review-regions-overlay" aria-hidden="true">
-                  {regions.map((rg: any, i: number) => (
+                  {visibleEntries.map(({ r: rg, i }) => (
                     <polygon
                       key={i}
-                      points={rg.polygon.map((p: number[]) => p.join(',')).join(' ')}
+                      points={(rg.polygon || []).map((p: number[]) => p.join(',')).join(' ')}
                       fill={i === selIdx ? 'rgba(0,120,255,0.35)' : 'rgba(0,120,255,0.12)'}
                       stroke={i === selIdx ? '#005fcc' : '#0078ff'}
                       strokeWidth={Math.max(nat.w / 500, 2)}
@@ -544,9 +578,14 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
               This page is cropped to a rectangle — the rest of the page is currently excluded. Click <b>Show full page (undo crop)</b> to bring back the whole page (keeps your saved transcript edits).
             </p>
           )}
-          {regions.length === 0 && !cropMode && !['queued', 'processing'].includes(page.status) && (
+          {visibleEntries.length === 0 && ignoredEntries.length > 0 && !cropMode && (
             <p className="workspace-alert is-warning" role="status">
-              No regions were detected on this page. Click <b>Select area / add missed region</b>, draw a box around a handwritten line, then click <b>Add missed line</b> — it reads that box directly with the recognizer and adds it without cropping the rest of the page.
+              All detected regions on this page are currently ignored. You can restore them from <b>Ignored regions</b> below or add a line with <b>Select area / add missed region</b>.
+            </p>
+          )}
+          {visibleEntries.length === 0 && ignoredEntries.length === 0 && !cropMode && !['queued', 'processing'].includes(page.status) && (
+            <p className="workspace-alert is-warning" role="status">
+              No text lines were found on this page. Click <b>Select area / add missed region</b>, draw a box around a handwritten line, then click <b>Add missed line</b>.
             </p>
           )}
           {cropMode && (
@@ -585,21 +624,37 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
               <button type="button" className="workspace-button workspace-quiet" onClick={reset}>Reset image</button>
             </div>
           </details>
-          {regions.length > 0 && (
+          {visibleEntries.length > 0 && (
             <details className="review-disclosure">
-              <summary>Detected regions ({regions.length})</summary>
+              <summary>Detected regions ({visibleEntries.length})</summary>
               <div className="workspace-actions">
                 <button type="button" className="workspace-button" disabled={rereadingAll}
                   onClick={rereadAllRegions}>
-                  {rereadingAll ? (allProgress || 'Re-reading all regions…') : 'Re-read ALL regions with AI'}
+                  {rereadingAll ? 'Re-reading regions…' : 'Re-read ALL regions with AI'}
                 </button>
               </div>
+              {allProgress && <p className="review-word-skip" role="status">Working in the background — you can keep editing.</p>}
               <ul className="review-region-list">
-                {regions.map((rg: any, i: number) => (
+                {visibleEntries.map(({ r: rg, i }, pos) => (
                   <li key={i}>
                     <button type="button" className="workspace-button" aria-pressed={i === selIdx} onClick={() => setSelIdx(i)}>
-                      #{i + 1} {String(rg.text).slice(0, 40) || '(empty)'}{rg.manual ? ' · added' : ''}
+                      #{pos + 1} {String(rg.text).slice(0, 40) || '(empty)'}{rg.manual ? ' · added' : ''}
                     </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {ignoredEntries.length > 0 && (
+            <details className="review-disclosure">
+              <summary>Ignored regions ({ignoredEntries.length})</summary>
+              <p className="review-word-skip">Ignored regions are excluded from your transcript and exports. Restore any one to bring its box and text back.</p>
+              <ul className="review-region-list">
+                {ignoredEntries.map(({ r: rg, i }) => (
+                  <li key={i} className="review-ignored-item">
+                    <span className="review-ignored-label">{String(rg.text).slice(0, 60) || '(empty)'}</span>
+                    <button type="button" className="workspace-button" disabled={ignoreBusy}
+                      onClick={() => setRegionIgnoredAt(i, false)}>Restore</button>
                   </li>
                 ))}
               </ul>
@@ -607,18 +662,22 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
           )}
           {sel && (
             <div className="review-inset">
-              <h4>Region {Number(selIdx) + 1}</h4>
-              <p>Detection {Number(sel.detScore).toFixed(3)} · Recognition {Number(sel.recScore).toFixed(3)}</p>
+              <h4>Region {selPos + 1}</h4>
               <img className="review-crop" src={api.regionCropUrl(page.id, Number(selIdx), rev + cropRev)}
-                alt={`Recognizer crop of region ${Number(selIdx) + 1}`} />
+                alt="Selected region crop" />
               {sel.manual && <p className="review-word-skip">Manually added region</p>}
               <div className="workspace-actions">
                 <button type="button" className="workspace-button workspace-quiet"
                   disabled={selIdx !== null && rereadingIdxs.includes(Number(selIdx))}
                   onClick={() => rereadOneRegion(Number(selIdx))}>
                   {selIdx !== null && rereadingIdxs.includes(Number(selIdx))
-                    ? 'Re-reading in background… (keep editing)'
+                    ? 'Re-reading in background…'
                     : 'Re-read with AI'}
+                </button>
+                <button type="button" className="workspace-button is-danger" disabled={ignoreBusy}
+                  title="Remove this falsely detected region and its text from your transcript (you can restore it anytime from Ignored regions)"
+                  onClick={() => setRegionIgnoredAt(Number(selIdx), true)}>
+                  {ignoreBusy ? 'Updating…' : 'Ignore region'}
                 </button>
               </div>
               {selIdx !== null && rereadingIdxs.filter((x) => x !== Number(selIdx)).length > 0 && (
@@ -656,7 +715,6 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
           {selResult && (
             <div className="review-inset">
               <h4>{selResult.kind === 'line' ? 'Line' : 'Selection'} result</h4>
-              <p>{!selResult.pending && selResult.score !== undefined && `Score ${Number(selResult.score).toFixed(3)} · `}{!selResult.pending && `${selResult.ms} ms`}</p>
               <pre className="review-text">{selResult.text || '(no text)'}</pre>
               {!selResult.pending && (
                 <div className="workspace-actions">
@@ -681,14 +739,10 @@ function PageCard({ page, docId, onPrep, onPages, onDirty, dirty, spellLang, spe
             <button type="button" className="workspace-button workspace-primary" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save edit'}</button>
             <button type="button" className="workspace-button workspace-quiet" onClick={restoreRaw} disabled={saving}>Restore raw text</button>
           </div>
-          <details className="review-disclosure">
-            <summary>Raw OCR output</summary>
-            <pre className="review-text">{page.raw_text || '(no text recognized)'}</pre>
-          </details>
           <SpellingPanel text={text} textRev={textRev + spellTick} lang={spellLang} enabled={spellOn}
             onReplace={safeReplace} onSelect={selectRange}
-            llmSuggestions={regions
-              .map((r, i) => ({ index: i, raw: String(r?.text || ''), llmText: String(r?.llmText || '').trim() }))
+            llmSuggestions={visibleEntries
+              .map(({ r, i }) => ({ index: i, raw: String(r?.text || ''), llmText: String(r?.llmText || '').trim() }))
               .filter((x) => x.llmText && x.llmText !== x.raw.trim())}
             onReplaceRegion={replaceRegionInTranscript} />
         </div>
@@ -701,7 +755,6 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
   const [doc, setDoc] = useState<any>(null);
   const [err, setErr] = useState('');
   const [labels, setLabels] = useState(false);
-  const [identity, setIdentity] = useState('');
   const [copied, setCopied] = useState(false);
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
   const [spellLang, setSpellLang] = useState('en-US');
@@ -721,7 +774,7 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
       if (active.current && current()) setDoc(d);
       return d;
     } catch (e: any) {
-      if (active.current && !poll) setErr(e.message);
+      if (active.current && !poll) setErr(api.friendlyErrorMessage(e, 'We could not load this document. Please try again.'));
     }
   }
   function stopWatching() {
@@ -748,7 +801,6 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
   useEffect(() => {
     active.current = true;
     refresh().then((d) => { if (d?.status === 'processing') watch(); });
-    api.getIdentity().then((r) => setIdentity(r.identity)).catch(() => {});
     api.getMe().then((m) => { setSpellLang(m.spelling_lang); setSpellOn(m.spelling_enabled); }).catch(() => {});
     return () => { active.current = false; stopWatching(); };
   }, [id]);
@@ -788,8 +840,8 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
     try {
       await navigator.clipboard.writeText(combined);
       setCopied(true);
-    } catch (e: any) {
-      setErr('Could not copy the transcript: ' + e.message);
+    } catch {
+      setErr('Could not copy automatically — select the text and copy manually.');
     }
   }
   async function download(format: 'txt' | 'csv' | 'json' | 'pdf') {
@@ -797,7 +849,7 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
     try {
       await api.downloadExport(id, format, labels);
     } catch (e: any) {
-      setErr('Could not export the transcript: ' + e.message);
+      setErr(api.friendlyErrorMessage(e, 'We could not prepare the download. Please try again.'));
     }
   }
   const backButton = <button type="button" className="workspace-text-button review-back" onClick={back}>← All documents</button>;
@@ -827,7 +879,8 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
   const donePages = pages.filter((p: any) => !['queued', 'processing'].includes(p.status)).length;
   const busy = doc.status === 'processing';
   const combined = pages.map((p: any) => {
-    const t = p.edited_text || p.raw_text;
+    const hasIgnored = (p.regions || []).some((r: any) => r?.ignored);
+    const t = p.edited_text || (hasIgnored ? '' : p.raw_text);
     return (labels ? `--- Page ${p.page_no} ---\n` : '') + t;
   }).join('\n\n');
   function jump(no: number) {
@@ -913,22 +966,9 @@ function Detail({ id, onBack, uploadNotice, account }: { id: string; onBack: () 
               setSpellTick((t) => t + 1);
             } catch { /* ignore */ }
           }} />
-          <EvalToggle docId={doc.id} pages={pages} onChanged={onPages} />
         </div>
-        {identity && <small className="review-engine">{identity}</small>}
       </div>
     </Workspace>
-  );
-}
-
-function EvalToggle({ docId, pages, onChanged }: { docId: string; pages: any[]; onChanged: () => void }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <section className="review-extra">
-      <button type="button" className="workspace-button" aria-expanded={open}
-        onClick={() => setOpen(!open)}>{open ? 'Hide accuracy' : 'Evaluate accuracy'}</button>
-      {open && <EvalPanel docId={docId} pages={pages} onChanged={onChanged} />}
-    </section>
   );
 }
 

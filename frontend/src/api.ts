@@ -26,13 +26,31 @@ function retryAfterSeconds(res: Response, body: any): number | undefined {
   return undefined;
 }
 
-function friendlyMessage(status: number, body: any, fallback: string, retryAfter?: number): string {
+function friendlyMessage(status: number, _body: any, _fallback: string, retryAfter?: number): string {
   if (status === 429) {
-    const when = retryAfter !== undefined ? ` — retry in ${retryAfter}s` : '';
-    return `Quota exceeded${when}. Your work is safe; please wait a moment and try again (no auto-retry).`;
+    return retryAfter !== undefined
+      ? `You're doing that a little too quickly. Please wait ${retryAfter} seconds and try again.`
+      : "You're doing that a little too quickly. Please wait a moment and try again.";
   }
-  if (typeof body?.detail === 'string') return `${fallback} (${status}): ${body.detail}`;
-  return `${fallback} (${status})`;
+  if (status === 401) return 'Please log in again to continue.';
+  if (status === 403) return 'You do not have permission to do that.';
+  if (status === 404) return "We couldn't find that. It may have been removed.";
+  if (status === 409) return 'This item has changed since you opened it. Please refresh and try again.';
+  if (status === 413) return 'That file is too large. Please choose a smaller file or lower resolution.';
+  if (status === 400) return 'Please check your input or selection and try again.';
+  return 'Something went wrong on our end. Please try again in a moment.';
+}
+
+/** User-safe error string: never exposes HTTP codes, [ref] ids, stack/worker text or raw URLs. */
+export function friendlyErrorMessage(error: unknown, fallback?: string): string {
+  const e: any = error;
+  if (e?.jobFailed) return fallback || "That task didn't finish. Please try again — your transcript is unchanged.";
+  if (e?.isTimeout) return 'This is taking a little longer than expected. Please wait a moment and try again.';
+  if (e instanceof ApiError) {
+    if (e.status === 400 || e.status >= 500 || !e.status) return fallback || friendlyMessage(e.status, null, '');
+    return friendlyMessage(e.status, null, '');
+  }
+  return fallback || 'We could not complete that right now. Please check your connection and try again.';
 }
 
 async function throwHttp(res: Response, fallback: string): Promise<never> {
@@ -40,9 +58,8 @@ async function throwHttp(res: Response, fallback: string): Promise<never> {
   try { body = await res.json(); } catch { /* non-JSON body */ }
   const retryAfter = res.status === 429 ? retryAfterSeconds(res, body) : undefined;
   const reqId = res.headers.get('x-request-id') || undefined;
-  const baseMsg = friendlyMessage(res.status, body, fallback, retryAfter);
-  const msg = reqId ? `${baseMsg} [ref: ${reqId}]` : baseMsg;
-  throw new ApiError(msg, res.status, retryAfter, body, reqId);
+  // Keep requestId on the error object for internal tracing, never show it in UI strings.
+  throw new ApiError(friendlyMessage(res.status, body, fallback, retryAfter), res.status, retryAfter, body, reqId);
 }
 
 function newIdemKey(): string {
@@ -114,7 +131,7 @@ async function mut(path: string, init: RequestInit = {}): Promise<any> {
 
 async function get(path: string): Promise<any> {
   const res = await fetchWithTimeout(API_BASE + path, { credentials: 'include' }, 30_000);
-  if (res.status === 403) throw new ApiError('forbidden — please log in again', 403);
+  if (res.status === 403) throw new ApiError(friendlyMessage(403, null, ''), 403);
   if (!res.ok) return throwHttp(res, path);
   return res.json();
 }
@@ -128,7 +145,7 @@ export async function updatePrep(id: string, body: any): Promise<any> {
   try {
     return await mut('/api/pages/' + encodeURIComponent(id) + '/prep/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch (e: any) {
-    if (String(e.message).includes('409') && confirm('Preparation change discards this page\u2019s results. The transcript keeps your edits. Continue?')) {
+    if (e?.status === 409 && confirm('Preparation change discards this page\u2019s results. The transcript keeps your edits. Continue?')) {
       return mut('/api/pages/' + encodeURIComponent(id) + '/prep/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) });
     }
     throw e;
@@ -167,18 +184,16 @@ export async function uploadDocument(files: File[]): Promise<{ id: string; skipp
     headers: { 'X-CSRFToken': t, 'Idempotency-Key': newIdemKey() },
   }, 120_000); // large PDF/image uploads get 2 min client timeout
   if (!res.ok) {
-    let why = 'upload ' + res.status;
-    try {
-      const body = await res.json();
-      const parts: string[] = [];
-      if (Array.isArray(body?.skipped)) for (const s of body.skipped) parts.push(`${s.name}: ${s.reason}`);
-      const nf = (body as any)?.non_field_errors;
-      if (Array.isArray(nf)) parts.push(...nf);
-      else if (typeof body?.detail === 'string') parts.push(body.detail);
-      if (parts.length) why = parts.join('; ');
-    } catch { /* keep status fallback */ }
+    let why = friendlyMessage(res.status, null, 'Upload failed');
+    let body: any = null;
+    try { body = await res.json(); } catch { /* non-JSON body */ }
+    const parts: string[] = [];
+    if (res.status < 500 && Array.isArray(body?.skipped)) {
+      for (const s of body.skipped) parts.push(`${s.name}: ${s.reason}`);
+    }
+    if (parts.length) why = parts.join('; ');
     const retryAfter = res.status === 429 ? retryAfterSeconds(res, null) : undefined;
-    if (res.status === 429) why = friendlyMessage(res.status, null, 'Upload failed', retryAfter);
+    if (res.status === 429) why = friendlyMessage(res.status, null, '', retryAfter);
     throw new ApiError(why, res.status, retryAfter);
   }
   const data = await res.json();
@@ -197,7 +212,7 @@ async function confirmable(path: string, body: any, what: string): Promise<any> 
   try {
     return await mut(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch (e: any) {
-    if (String(e.message).includes('409') && confirm(what + ' Continue?')) {
+    if (e?.status === 409 && confirm(what + ' Continue?')) {
       return mut(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) });
     }
     throw e;
@@ -225,6 +240,13 @@ export const regionCropUrl = (id: string, idx: number, rev = 0) =>
 export const regionReread = (id: string, idx: number) =>
   mut('/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/reread/', { method: 'POST' });
 
+export const ignoreRegion = (id: string, idx: number, ignore = true) =>
+  mut('/api/pages/' + encodeURIComponent(id) + '/regions/' + idx + '/ignore/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ignore }),
+  });
+
 export const regionRereadAll = (id: string) =>
   mut('/api/pages/' + encodeURIComponent(id) + '/reread-all/', { method: 'POST' });
 
@@ -248,13 +270,19 @@ export async function pollJob(jobId: string, opts?: { intervalMs?: number; timeo
     try {
       j = await getJob(jobId);
     } catch (e: any) {
-      if (e?.status === 404) throw new Error('Job not found (or belongs to another account).');
+      if (e?.status === 404) {
+        const nf: any = new Error('not found'); nf.status = 404; throw nf;
+      }
       await new Promise((r) => setTimeout(r, 5000));
       continue;
     }
     opts?.onUpdate?.(j);
     if (j.status === 'done') return j.result || {};
-    if (j.status === 'failed' || j.status === 'cancelled') throw new Error(j.error || 'Background job failed');
+    if (j.status === 'failed' || j.status === 'cancelled') {
+      const err: any = new Error('job failed');
+      err.jobFailed = true;
+      throw err;
+    }
     if (Date.now() - start > timeout) {
       throw new Error('Still running in the background — its result will be saved automatically.');
     }
@@ -268,13 +296,6 @@ export const addPageRegion = (id: string, rect: number[], kind: 'line' | 'select
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rect, kind, caret }),
   });
-
-export const getIdentity = () => get('/api/identity/');
-
-export const setExpected = (id: string, expected_text: string) =>
-  mut('/api/pages/' + encodeURIComponent(id) + '/', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expected_text }) });
-
-export const getEval = (docId: string) => get('/api/documents/' + encodeURIComponent(docId) + '/eval/');
 
 export const spellingCheck = (text: string, language: string) =>
   mut('/api/spelling/check/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, language }) });
@@ -300,7 +321,7 @@ export async function downloadExport(id: string, fmt: 'json' | 'csv' | 'txt' | '
   const t = await csrfToken();
   const res = await fetch(API_BASE + '/api/documents/' + encodeURIComponent(id) + '/export/?as=' + fmt + (labels ? '&labels=1' : ''),
     { credentials: 'include', headers: { 'X-CSRFToken': t } });
-  if (!res.ok) throw new Error('export ' + res.status);
+  if (!res.ok) throw new ApiError(friendlyMessage(res.status, null, ''), res.status);
   const blob = await res.blob();
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);

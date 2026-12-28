@@ -30,6 +30,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "config.admin_guard.AdminLockdownMiddleware",
     "config.idempotency.IdempotencyMiddleware",
     "config.rls.RlsMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
@@ -181,6 +182,9 @@ STATIC_ROOT = Path(os.environ.get("NBAI_STATIC_ROOT", str(BASE_DIR / "static")))
 # Activity-triggered backup dirty marker (host cron checks it every minute).
 BACKUP_TRIGGER_FILE = os.environ.get("NBAI_BACKUP_TRIGGER_FILE", "")
 P95_TARGET_MS = float(os.environ.get("NBAI_P95_TARGET_MS", "1000") or 1000)
+# Public /admin lockdown: off in local dev/tests by default, enabled on VPS via compose.
+ADMIN_LOCKDOWN = os.environ.get("NBAI_ADMIN_LOCKDOWN", "0") == "1"
+ADMIN_ALLOWED_IPS = os.environ.get("NBAI_ADMIN_ALLOWED_IPS", "")
 
 _media_bucket = os.environ.get("NBAI_MEDIA_S3_BUCKET", "").strip()
 if _media_bucket:

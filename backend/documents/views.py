@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 from config.pagination import DocumentPagination
 from config.throttling import OcrQuotaThrottle, WriteThrottle
 from .models import Document, Page
+from .region_ignore import apply_region_ignored, page_transcript_text, strip_ignored_flags
 from .worker import enqueue_document
 
 
@@ -47,7 +48,7 @@ class DocumentSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "filename", "kind", "status", "error"]
 
     def get_combined_text(self, obj: Document) -> str:
-        return "\n\n".join(p.edited_text or p.raw_text for p in obj.pages.all())
+        return "\n\n".join(page_transcript_text(p) for p in obj.pages.all())
 
 
 def _reject_encrypted(doc: "pymupdf.Document") -> None:
@@ -440,7 +441,8 @@ class PageRestore(generics.UpdateAPIView):
         log(request, "page_restored", str(page.pk))
         page.edited_text = page.raw_text
         page.edited_dirty = False  # restored to pristine
-        page.save(update_fields=["edited_text", "edited_dirty"])
+        page.regions = strip_ignored_flags(page.regions or [])
+        page.save(update_fields=["edited_text", "edited_dirty", "regions"])
         return Response(self.get_serializer(page).data)
 
 
@@ -571,6 +573,8 @@ class PageRegionReread(APIView):
                 raise IndexError(idx)
         except (IndexError, TypeError, ValueError):
             return Response({"detail": "no such region"}, status=404)
+        if (page.regions[idx] or {}).get("ignored"):
+            return Response({"detail": "region is ignored"}, status=400)
         job, _ = enqueue_job(
             kind="region_reread", lane="llm", priority=10, owner=request.user, page=page, document=page.document,
             rev=page.ocr_rev, payload={"idx": idx, "auto": False}, dedupe=True,
@@ -618,6 +622,8 @@ class PageRegionRereadAll(APIView):
         regions = page.regions or []
         items = []
         for idx, reg in enumerate(regions):
+            if reg.get("ignored"):
+                continue
             t = str(reg.get("text", "") or "").strip()
             if len(t) < 3:
                 continue
@@ -628,6 +634,47 @@ class PageRegionRereadAll(APIView):
             )
             items.append({"job_id": str(job.id), "index": idx, "status": job.status})
         return Response({"jobs": items, "count": len(items)}, status=202)
+
+
+class PageRegionIgnore(APIView):
+    """Ignore or restore a region (false positive box). Raw OCR stays immutable.
+
+    Writes only `regions[idx]["ignored"]` metadata and removes/restores that region's
+    span in `edited_text` so exports/PDF/combined view exclude ignored content.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = []
+
+    def post(self, request, pk, idx):
+        from audit.models import log
+        with transaction.atomic():
+            page = Page.objects.select_for_update().filter(
+                document__owner=request.user, pk=pk
+            ).first()
+            if page is None:
+                return Response({"detail": "not found"}, status=404)
+            try:
+                i = int(idx)
+            except (TypeError, ValueError):
+                return Response({"detail": "invalid region"}, status=400)
+            regions = page.regions or []
+            if i < 0 or i >= len(regions):
+                return Response({"detail": "no such region"}, status=404)
+            raw_ignore = request.data.get("ignore", True)
+            if isinstance(raw_ignore, str):
+                ignore_flag = raw_ignore.strip().lower() not in ("0", "false", "no", "")
+            else:
+                ignore_flag = bool(raw_ignore)
+            new_regions, new_text = apply_region_ignored(
+                regions, page.edited_text or "", i, ignore_flag
+            )
+            Page.objects.filter(pk=page.pk).update(
+                regions=new_regions, edited_text=new_text, edited_dirty=True
+            )
+            log(request, "region_ignored" if ignore_flag else "region_unignored", f"{page.pk} {i}")
+            page.refresh_from_db()
+        return Response(PageSerializer(page).data)
 
 
 class JobsBatchStatusView(APIView):
@@ -771,7 +818,7 @@ class DocumentExport(generics.RetrieveAPIView):
                 "status": p.status,
                 "raw_text": p.raw_text,
                 "edited_text": p.edited_text,
-                "text": p.edited_text or p.raw_text,
+                "text": page_transcript_text(p),
                 "label": f"--- Page {p.page_no} ---" if labels else "",
             }
             for p in doc.pages.all()

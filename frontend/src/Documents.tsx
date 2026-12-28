@@ -47,7 +47,7 @@ export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: stri
       setHasPrev(!Array.isArray(result) && !!result.previous);
     } catch (failure) {
       setDocs((current) => current ?? []);
-      setError(failure instanceof Error ? failure.message : 'Could not load your documents.');
+      setError(api.friendlyErrorMessage(failure, 'We could not load your documents. Please refresh and try again.'));
     }
   }
 
@@ -65,7 +65,7 @@ export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: stri
         : undefined;
       onOpen(id, notice);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not upload these files.');
+      setError(api.friendlyErrorMessage(failure, 'We could not upload these files. Please try again.'));
     } finally {
       uploading.current = false;
       setBusy(false);
@@ -81,7 +81,7 @@ export function Documents({ onOpen }: { onOpen: (id: string, uploadNotice?: stri
       setTotalCount((c) => Math.max(0, c - 1));
       if (docs && docs.length === 1 && pageNum > 1) setPageNum((p) => p - 1);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not delete the document.');
+      setError(api.friendlyErrorMessage(failure, 'We could not delete that document. Please try again.'));
     }
   }
 

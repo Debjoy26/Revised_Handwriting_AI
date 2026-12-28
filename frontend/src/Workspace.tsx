@@ -21,7 +21,7 @@ export function Workspace({ children, onDocuments, onLogout, onDeleteAccount, on
     try {
       await action();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not update your account.');
+      setError(api.friendlyErrorMessage(failure, 'Could not complete that account action. Please try again.'));
     } finally {
       setBusy(false);
     }
@@ -104,7 +104,7 @@ export function AccountPanel({ onDocuments, onLogout }: { onDocuments: () => voi
       const info = await api.getMe();
       setMe(info as MeInfo);
     } catch (e: any) {
-      setError(e?.message || 'Could not load your account details.');
+      setError(api.friendlyErrorMessage(e, 'We could not load your account details. Please try again.'));
     } finally {
       setLoading(false);
     }
@@ -133,7 +133,7 @@ export function AccountPanel({ onDocuments, onLogout }: { onDocuments: () => voi
     try {
       await onLogout();
     } catch (e: any) {
-      setError(e?.message || 'Could not log out.');
+      setError(api.friendlyErrorMessage(e, 'We could not log you out. Please try again.'));
       setBusy(false);
     }
   }

@@ -79,7 +79,8 @@ def build_transcript_pdf(doc) -> bytes:
         return page
 
     for p in pages:
-        text = p.edited_text if (p.edited_text or "") else (p.raw_text or "")
+        from .region_ignore import page_transcript_text
+        text = page_transcript_text(p)
         lines: list[str] = []
         for raw_line in str(text).splitlines() or [""]:
             lines.extend(_wrap_line(raw_line.rstrip(), MAX_W))

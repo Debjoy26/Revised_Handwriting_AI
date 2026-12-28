@@ -132,7 +132,7 @@ def enqueue_auto_llm_jobs(page: Page) -> list:
     max_lines = max(1, int(max_cap)) if max_cap.isdigit() else 24
     candidates = []
     for idx, reg in enumerate(page.regions or []):
-        if reg.get("llmText"):
+        if reg.get("llmText") or reg.get("ignored"):
             continue
         if skip_re.search(str(reg.get("text", "") or "")):
             # Auto-read low-confidence / uncertain lines first within the budget so
@@ -385,6 +385,8 @@ def run_region_reread(page_id, idx: int, auto: bool = False, ocr_rev: int | None
     regions = page.regions or []
     if idx < 0 or idx >= len(regions):
         raise NonRetryableJobError("no such region")
+    if regions[idx].get("ignored"):
+        return {"skipped": "ignored region", "index": idx}
     if ocr_rev is not None and page.ocr_rev != ocr_rev:
         return {"skipped": "stale ocr_rev", "index": idx}
     if auto and regions[idx].get("llmText"):
