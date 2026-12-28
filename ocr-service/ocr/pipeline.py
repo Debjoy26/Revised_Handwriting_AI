@@ -7,7 +7,11 @@ handwriting strokes in the probability map; the frozen Java oracle stays 736.
 """
 DET_LIMIT_SIDE = 1280          # web runtime (medium tier): thin handwriting strokes
 DET_LIMIT_SIDE_SMALL = 736     # frozen Java-oracle parity value (small tier)
-DET_MAX_SIDE = 4000
+# Detector tensor budget: feeding a ~9 MP tensor (2240x4000 from a 2296x4080 photo)
+# into medium det.onnx allocates >2 GB of ORT activations and cgroup-OOMs at 2 GiB.
+# Cap both max side and total pixels (~3.5 MP) while keeping min side >=1280.
+DET_MAX_SIDE = 2752
+DET_MAX_PIXELS = 3_500_000
 DET_THRESH = 0.2
 DET_BOX_THRESH = 0.45
 DET_UNCLIP_RATIO = 1.4

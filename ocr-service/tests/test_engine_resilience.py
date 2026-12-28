@@ -11,6 +11,28 @@ from ocr import rec_pre
 from ocr.engine import OcrEngine
 
 
+class DetPreTensorBudgetTest(unittest.TestCase):
+    def test_oversized_photo_capped_to_safe_tensor_budget(self):
+        from ocr import det_pre, pipeline
+        # Exact OOM reproduction case from VPS: 2296x4080 -> used to produce 2240x4000 (8.96 MP)
+        # and OOM-kill det.run at the 2 GiB limit.
+        chw, (rh, rw, sh, sw) = det_pre.preprocess(np.zeros((4080, 2296, 3), dtype=np.uint8))
+        self.assertEqual(chw.shape, (1, 3, rh, rw))
+        self.assertLess(rw * rh, 3_800_000, f"det tensor too large: {rw}x{rh}")
+        self.assertGreaterEqual(min(rh, rw), 1280 - 32, "short side should still preserve ~1280 detail")
+        self.assertEqual((sh, sw), (4080, 2296))
+
+        # Landscape / 8K inputs also stay bounded.
+        for h, w in ((2296, 4080), (6000, 8000), (8000, 6000)):
+            chw2, (r2, c2, _, _) = det_pre.preprocess(np.zeros((h, w, 3), dtype=np.uint8))
+            self.assertLess(r2 * c2, 3_800_000, f"det tensor too large for {(h, w)}: {c2}x{r2}")
+
+    def test_small_2to1_image_still_upscales_min_side_to_1280(self):
+        from ocr import det_pre, pipeline
+        chw, (rh, rw, sh, sw) = det_pre.preprocess(np.zeros((100, 200, 3), dtype=np.uint8))
+        self.assertGreaterEqual(min(rh, rw), pipeline.DET_LIMIT_SIDE - 32)
+
+
 class RecPreWidthCapTest(unittest.TestCase):
     def test_extreme_wide_strip_ratio_is_capped(self):
         # A 3500x3 merged strip has ratio ~1166 -> without cap img_w would be ~56,000 px.

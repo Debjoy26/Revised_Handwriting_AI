@@ -221,6 +221,8 @@ services:
     environment:
       MODELS_DIR: /models/medium
       NBAI_ORT_THREADS: ${NBAI_ORT_THREADS:-4}
+      NBAI_DET_MAX_SIDE: ${NBAI_DET_MAX_SIDE:-2752}
+      NBAI_DET_MAX_PIXELS: ${NBAI_DET_MAX_PIXELS:-3500000}
       NBAI_HTR: ${NBAI_HTR:-}
       NBAI_HTR_MAX_LINES: ${NBAI_HTR_MAX_LINES:-}
       NBAI_LLM_URL: ${NBAI_LLM_URL:-}
@@ -239,7 +241,7 @@ services:
       replicas: ${NBAI_OCR_REPLICAS:-2}
       resources:
         limits:
-          memory: ${OCR_MEM_LIMIT:-2g}
+          memory: ${OCR_MEM_LIMIT:-3g}
 
   # OPTIONAL L6 lane: starts with COMPOSE_PROFILES=llm (or --profile llm).
   ollama:
@@ -248,6 +250,9 @@ services:
     restart: unless-stopped
     environment:
       OLLAMA_KEEP_ALIVE: 30m
+      # Bound KV-cache context so qwen2.5vl vision calls stay well inside cgroup RAM limit
+      # (default 5g caused llama-server cgroup OOM kills; use 7g + explicit 4k context).
+      OLLAMA_CONTEXT_LENGTH: ${NBAI_OLLAMA_CTX:-4096}
       # CPU self-hosted caps: bounded parallel slots and single resident model
       # prevent Ollama from multiplying model RAM under concurrent users.
       OLLAMA_NUM_PARALLEL: ${NBAI_OLLAMA_NUM_PARALLEL:-2}
@@ -260,7 +265,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${OLLAMA_MEM_LIMIT:-5g}
+          memory: ${OLLAMA_MEM_LIMIT:-7g}
 
 volumes:
   webdata: {}

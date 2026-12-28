@@ -52,7 +52,9 @@ NBAI_WEB_REPLICAS=2
 NBAI_WEB_WORKERS=1
 NBAI_WEB_THREADS=4
 NBAI_LLM_TIMEOUT_S=120
-OCR_MEM_LIMIT=2g
+OCR_MEM_LIMIT=3g
+OLLAMA_MEM_LIMIT=7g
+NBAI_OLLAMA_CTX=4096
 BACKEND_MEM_LIMIT=768m
 WORKER_MEM_LIMIT=768m
 ```
@@ -315,7 +317,8 @@ SQL
 ---
 
 ### OCR OOM / restart incident safeguards (2026-12-28 fix)
-- **`ocr-service` peak RAM fix (`ocr/engine.py`):** `recognize()` previously appended every full-resolution line crop into `crops` even when HTR re-read was off (`NBAI_HTR != 1`) — on a single noisy/dense page with hundreds/thousands of contours that could blow past `OCR_MEM_LIMIT=2g` and get SIGKILLed by cgroup OOM (symptoms: `/ocr` connections drop with `RemoteDisconnected` and no HTTP 500 logged, `ocr-service` `RestartCount` climbs, other jobs hit `Connection refused`/DNS errors and fail). Now crops are only retained when `htr` is enabled, each region is isolated (`try/except` skips one bad contour without failing the page), and `rec_pre` caps extreme aspect stretch (`NBAI_REC_MAX_RATIO` default `40`).
+- **Exact `det.run` OOM cause & fix (`det_pre.py`):** photos like `2296×4080` (`min side ≥1280` → scale `1.0`, capped at old `DET_MAX_SIDE=4000`) produced a `2240×4000` (**9 MP**) tensor fed into `det.onnx` — `det.run` allocated **>2 GiB of ORT activations** and was **cgroup OOM-killed (`exit 137`, `OOMKilled=true`, kernel `Memory cgroup out of memory: Killed process ... (uvicorn)` with zero HTTP 500 log)**. Fix: single-factor tensor budget `NBAI_DET_MAX_SIDE` default `2752` + `NBAI_DET_MAX_PIXELS` default `3,500,000` (~3.5 MP, min side stays ≥1280). Container memory limits raised on this 16 GB VPS: `OCR_MEM_LIMIT=3g`, `OLLAMA_MEM_LIMIT=7g` (its `llama-server` was also OOM-killed at 5g on `qwen2.5vl:3b` vision KV buffers), with `OLLAMA_CONTEXT_LENGTH` (`NBAI_OLLAMA_CTX`) default `4096` to bound KV-cache RAM. **Note:** `.env` explicit `OCR_MEM_LIMIT`/`OLLAMA_MEM_LIMIT` override compose defaults — update them in `.env` and recreate `ollama` with `--profile llm` as well as running `deploy.sh` for `ocr-service`.
+- **`ocr-service` crop retention fix (`ocr/engine.py`):** `recognize()` previously appended every full-resolution line crop into `crops` even when HTR re-read was off (`NBAI_HTR != 1`) — on a single noisy/dense page with hundreds/thousands of contours that could blow past `OCR_MEM_LIMIT=2g` and get SIGKILLed by cgroup OOM (symptoms: `/ocr` connections drop with `RemoteDisconnected` and no HTTP 500 logged, `ocr-service` `RestartCount` climbs, other jobs hit `Connection refused`/DNS errors and fail). Now crops are only retained when `htr` is enabled, each region is isolated (`try/except` skips one bad contour without failing the page), and `rec_pre` caps extreme aspect stretch (`NBAI_REC_MAX_RATIO` default `40`).
 - **Retry backoff + attempts:** `fail_job` requeues retryable failures with exponential backoff (`NBAI_JOB_RETRY_BASE_S` default `5` → 5s/10s/20s `not_before`) so retries wait for a restarting `ocr-service`. `worker-fg` and `worker-llm` set `NBAI_JOB_MAX_ATTEMPTS` default `4` in `compose.vps.yaml` (overridable in `.env`).
 - **Auto AI read stays ON (`NBAI_AUTO_LLM_PASS=1` default)** but `enqueue_auto_llm_jobs` now enqueues **low-confidence / low-`recScore` lines first** within `NBAI_LLM_MAX_LINES` (unset default `24`; manual Re-read is unaffected and always priority 10). On a CPU-only VPS keep `NBAI_LLM_MAX_LINES` modest (e.g. 12–24) rather than 200 so Ollama doesn't saturate CPU for hours per page.
 - **Clear failure messages:** `worker.py` keeps `ocr-service` HTTP error detail in `Job.error` and `Document.error` (`Recognition failed on X of Y page(s). <reason>`) so failed pages explain the actual reason; `deploy.sh` reads `NBAI_*_REPLICAS` from `.env` for `--scale` (never doubles `worker-fg` from a bash default).
