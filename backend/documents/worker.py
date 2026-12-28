@@ -703,6 +703,11 @@ def execute_job(job: Job, with_heartbeat: bool = True) -> str:
             if job.kind in ("ocr_page", "pdf_ingest") and job.document_id:
                 _reconcile_document(job.document_id)
             finish_log("done")
+            try:
+                from .backup_trigger import mark_backup_dirty
+                mark_backup_dirty(force=True)
+            except Exception:
+                pass
             _close()
             return "done"
         except CircuitOpenError as e:
