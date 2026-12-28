@@ -3,6 +3,8 @@
 This is the **current, live production runbook** for `https://handwriting.maxdigitaltechnologies.com`.
 It records the completed Phase 1 + 28-point hardening + Postgres RLS cutover on **2026-12-27**, and how to operate, deploy, back up, and roll back the system day-to-day.
 
+> **New owner taking over?** Start with **[`docs/PRODUCTION_HANDOVER.md`](PRODUCTION_HANDOVER.md)** (access, secrets, env reference, admin recovery, security housekeeping, repo map, incident playbook) and **[`docs/DEPLOY.md`](DEPLOY.md)** for deploy steps.
+
 ---
 
 ## 1. Live production state (verified 2026-12-27)
@@ -18,24 +20,26 @@ It records the completed Phase 1 + 28-point hardening + Postgres RLS cutover on 
 | Primary database | **PostgreSQL 16** (`postgres:16-alpine` in container `infra-db-1`), database `nbai`, user `nbai`, host port bound loopback-only `127.0.0.1:5433:5432`, persistent volume `infra_pgdata` |
 | Row-Level Security | Enabled (`0010_postgres_rls` migration; 6 `nbai_owner_isolation` policies active; `NBAI_RLS_ENABLED=1` on `backend` only) |
 | Cache / rate limits / breaker state | **Redis 7** (`redis:7-alpine` in `infra-redis-1`, `maxmemory` 256MB with `allkeys-lru`, internal to Docker network, not publicly exposed) |
-| Ollama (LLM) | `infra-ollama-1` (`ollama/ollama:latest`, loopback `127.0.0.1:11434`), internal URL from `ocr-service` is `http://ollama:11434`; model `qwen2.5vl:3b` (also pulled: `qwen2.5vl:7b`, `moondream:latest`); `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=1` |
+| Ollama (LLM) | `infra-ollama-1` (`ollama/ollama:latest`, loopback `127.0.0.1:11434`), internal URL from `ocr-service` is `http://ollama:11434`; model `qwen2.5vl:3b` (also pulled: `qwen2.5vl:7b`, `moondream:latest`); `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=1`, **`OLLAMA_CONTEXT_LENGTH=4096` (`NBAI_OLLAMA_CTX`), `OLLAMA_MEM_LIMIT=7g`** |
 | Shared files volume | Bind mount `/var/www/handwriting/data` → `/data` inside containers (`NBAI_DATA_BIND=/var/www/handwriting/data`, `NBAI_MEDIA_ROOT=/data/media`); media stays on this bind mount |
 | VPS hardware | 4 vCPU, 15 GB RAM, 0 swap (container memory caps in place), ~161 GB free disk at cutover |
 | Other apps on box (**never touch**) | `lgpsm-cms-api-1`, `eventqrapp-agent` and coworker nginx server blocks — leave untouched |
 
-### Running containers after cutover
+### Running containers
+
+> **Container index numbers change during rolling deploys** (e.g. `infra-backend-9` / `infra-backend-10` are normal after rolling). Never hardcode `infra-backend-1`/`2` in scripts — find IDs via `docker compose ... ps -q backend`.
 
 | Container(s) | Status / role |
 |---|---|
 | `infra-db-1` | Postgres 16 (healthy), data volume `infra_pgdata` |
 | `infra-redis-1` | Redis 7 (healthy), shared cache/throttles/breakers |
 | `infra-migrate-1` | One-shot migration container — **`Exited (0)` is normal** (runs `manage.py migrate` on startup and exits cleanly) |
-| `infra-backend-1`, `infra-backend-2` | Two **stateless gunicorn web replicas** (healthy). Both are deliberate (`NBAI_WEB_REPLICAS=2`) — not accidental duplicates. No direct host ports; reached via `lb`. |
+| Two `infra-backend-<N>` containers | Two **stateless gunicorn web replicas** (healthy). Both are deliberate (`NBAI_WEB_REPLICAS=2`) — not accidental duplicates. No direct host ports; reached via `lb`. |
 | `infra-lb-1` | Docker nginx load balancer (`lb`) owning `127.0.0.1:8055` (healthy). Balances across both backend replicas, fails over via `proxy_next_upstream`, gzips JSON responses. |
-| `infra-ocr-service-1` | ONNX handwriting OCR service (healthy, 1 replica, `NBAI_ORT_THREADS=2`, `OCR_MEM_LIMIT=2g`); sync `def` endpoints so event loop never blocks. |
-| `infra-worker-fg-1` | Foreground worker pool (`lanes=['ocr', 'rec']`, concurrency 2): page OCR, manual area/line OCR, missed-region additions. |
-| `infra-worker-llm-1` | LLM worker pool (`lanes=['llm']`, concurrency 1): manual re-reads (priority 10) before background auto jobs (priority 0). |
-| `infra-ollama-1` | Ollama LLM server (shared via compose network `http://ollama:11434`) |
+| `infra-ocr-service-1` | ONNX handwriting OCR service (healthy, 1 replica, `NBAI_ORT_THREADS=2`, **`OCR_MEM_LIMIT=3g`** on `.env`, detector budget `2752` max side / `3.5M` pixels); sync `def` endpoints so event loop never blocks. |
+| `infra-worker-fg-1` (1 container on `.env`) | Foreground worker pool (`lanes=['ocr', 'rec']`, concurrency 2): page OCR, manual area/line OCR, missed-region additions. `NBAI_JOB_MAX_ATTEMPTS=4` with backoff in compose. |
+| `infra-worker-llm-1` (1 container) | LLM worker pool (`lane=['llm']`, concurrency 1): manual re-reads (priority 10) before background auto jobs (priority 0). |
+| `infra-ollama-1` | Ollama LLM server (shared via compose network `http://ollama:11434`), `OLLAMA_MEM_LIMIT=7g`, `OLLAMA_CONTEXT_LENGTH=4096`. |
 
 ### `.env` sizing settings added for this 4 vCPU / 15 GB shared VPS (non-secret values)
 
@@ -59,7 +63,9 @@ BACKEND_MEM_LIMIT=768m
 WORKER_MEM_LIMIT=768m
 ```
 Notes:
-- `POSTGRES_PASSWORD` is set in `.env` (hex, URL-safe) and never committed.
+- `NBAI_LLM_MAX_LINES=200` is currently in VPS `.env` — auto LLM queues uncertain/low-confidence lines **first** within this cap on separate `worker-llm` lane (never blocks page OCR). Lower to `16`–`24` if you want lighter/faster background AI per page on CPU. Manual Re-read ignores this cap.
+- Workers also default `NBAI_JOB_MAX_ATTEMPTS=4` and `NBAI_JOB_RETRY_BASE_S=5` (5s/10s/20s backoff) via `compose.vps.yaml`.
+- `POSTGRES_PASSWORD` is set in `.env` (hex, URL-safe) and never committed. `OCR_MEM_LIMIT` / `OLLAMA_MEM_LIMIT` in `.env` override compose defaults, so they must be updated in `.env` when raising limits.
 - `NBAI_COOKIE_SECURE` is intentionally **unset** on VPS so production HTTPS sets `Secure=True` cookies (`settings.py` default when `DEBUG=0`).
 - `DJANGO_ALLOWED_HOSTS` in `compose.vps.yaml` is `${API_DOMAIN},127.0.0.1,localhost` so internal container/lb healthchecks (`Host: 127.0.0.1`) return 200.
 
@@ -146,7 +152,7 @@ Run compose commands on the VPS from `/opt/nbai` (alias for readability: `DC="do
 |---|---|
 | Service health overview | `$DC ps` (or `docker ps --format 'table {{.Names}}\t{{.Status}}'`) |
 | View logs of a service | `$DC logs backend --tail 50` / `$DC logs worker-fg --tail 50` / `$DC logs ocr-service --tail 50` / `$DC logs lb --tail 30` |
-| Trace one user request/job end-to-end | Every request gets a `trace_id` (shown in frontend error as `[ref: <id>]` and returned in `X-Request-ID` header). Find it across all logs: `$DC logs --since 60m 2>&1 \| grep <trace_id>` — trace ID follows `Job.payload._trace_id` into worker logs and `X-Request-ID` into `ocr-service` logs. |
+| Trace a user request/job end-to-end (server-side) | Users intentionally see **generic friendly messages** (no `[ref:]` on screen). Every response carries `X-Request-ID` header and every JSON access log line has `trace_id`. Find recent failing traces with `$DC logs backend --since 30m 2>&1 \| grep '"status": 5' \| tail -n 20`, then grep one across all services: `$DC logs --since 60m 2>&1 \| grep <trace_id>` — trace follows `Job.payload._trace_id` into worker logs and `X-Request-ID` into `ocr-service` logs. (Trace for a specific user is also in `Job.payload->>'_trace_id'`.) |
 | Live p50/p95/p99 latency, queue depth, breaker state, Redis health | Log in as a **staff/admin** user in browser → open `https://handwriting.maxdigitaltechnologies.com/api/ops/metrics/` (`cache_ok: true` = Redis healthy; regular users get 403). `p95_ok`/`p95_alerts` flag routes above `NBAI_P95_TARGET_MS` (default 1000ms) with >=`NBAI_P95_MIN_SAMPLES` (default 20) samples; breaches also log `latency.p95_above_target` warnings |
 | Run p95 load test (read-only GETs — safe on live site) | On VPS (or PC with Python): `cd /opt/nbai && python3 infra/load_test.py --base-url https://handwriting.maxdigitaltechnologies.com --username <user> --password '<pass>' --requests 60 --concurrency 5 --max-p95-ms 1500`. Exit `0` = pass, `1` = p95/error target missed, `2` = login/URL failed. Without `--username/--password` it tests anonymous `/api/csrf/` |
 | Run backup immediately / inspect backup log | `bash /opt/nbai/infra/backup.sh` and `tail -n 40 /var/log/nbai-backup.log` |
@@ -346,4 +352,4 @@ Used for pre-cutover verification. Config lives in gitignored `infra/.env.localt
 docker compose -p nbaillocal -f infra/compose.vps.yaml --env-file infra/.env.localtest up -d --build
 ```
 Stop (preserves local volumes): `docker compose -p nbaillocal -f infra/compose.vps.yaml --env-file infra/.env.localtest down` (never add `-v` unless intentionally wiping local DB).
-Test suites: 116 backend tests pass on SQLite (4 Postgres-RLS-only tests skipped on SQLite; run on PostgreSQL 16 + Redis 7 via `DATABASE_URL`/`REDIS_URL` env to execute them — 109/109 verified on Postgres 16 + Redis 7 before the 2026-12-28 additions); `infra/tests` suites pass (10 S3/botocore tests + 6 backup script scenarios + 3 mock-Docker deploy scenarios); 27 `ocr-service` tests pass; `cd frontend && npm run build` passes.
+Test suites (re-verified 2026-12-28): **127 backend tests** pass on SQLite (4 Postgres-RLS-only tests skipped on SQLite; run on PostgreSQL 16 + Redis 7 via `DATABASE_URL`/`REDIS_URL` env to execute all 127); `infra/tests` Python suites pass (**13 tests** = 10 S3/`botocore` + 3 load-test behavior); infra bash tests pass (**6 backup script scenarios** + **3 mock-Docker deploy scenarios**); **31 `ocr-service` tests** pass; `cd frontend && npm run build` passes.

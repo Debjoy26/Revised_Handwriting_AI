@@ -1,5 +1,10 @@
 # Phase 1 upgrade runbook — Hostinger VPS (self-hosted CPU, Postgres)
 
+> **⛔ HISTORICAL — ALREADY COMPLETED ON 2026-12-27. DO NOT RUN AGAIN.**
+> The SQLite→PostgreSQL cutover has **already been executed and verified** on the live VPS.
+> **Never run `infra/migrate_sqlite_to_postgres.sh` again on production** — it is a one-time data-load script and must not be re-run against the live Postgres database.
+> This file is kept only as a record of how cutover was performed. For current deploys, backups, recovery and operations use **[`docs/OPERATIONS.md`](OPERATIONS.md)** and **[`docs/PRODUCTION_HANDOVER.md`](PRODUCTION_HANDOVER.md)**.
+
 Phase 1 decouples your web app from heavy OCR/LLM compute so users never freeze each other:
 - **Web requests never run OCR or LLM inline** — they return `202` + `job_id` in milliseconds and poll a lightweight endpoint.
 - **Postgres 16** replaces SQLite on the server (no single-writer lock errors, multiple gunicorn workers).

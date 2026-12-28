@@ -7,7 +7,7 @@
 
 ## Why rollback is safe
 
-1. Phase 1's only schema migration (`0008_job_laneturn`) is **purely additive**: it creates `documents_job` and `documents_laneturnturn` tables and **never alters or drops** `Document`, `Page`, `User`, or `PersonalWord` tables/columns.
+1. Phase 1+ production migrations (`0008_job_laneturn` — creates `Job`/`LaneTurn` tables; `0009_phase1_prod_hardening` — **adds nullable `source_pdf`**, `not_before`, and `IdempotencyRecord` table; `0010_postgres_rls` — Postgres RLS role & policies) are **expand-only / additive**. None drops or renames a pre-Phase-1 column. Region ignore metadata (`regions[idx]["ignored"]`) lives inside the existing `regions` JSON dict, which old code ignores safely (`makemigrations --check` clean — no migration needed). `export_rollback_data` uses a strict `0007` field whitelist (excluding `source_pdf` and Phase-1-only tables) so old SQLite `loaddata` never sees newer columns.
 2. `infra/rollback.sh` **backs up before touching anything**:
    - `.env` copy
    - full Postgres `pg_dump` (`postgres.sql.gz`) + Django JSON export (`export.json`, excluding Phase-1-only tables)
@@ -61,15 +61,19 @@ docker compose -f infra/compose.vps.yaml --env-file .env up -d --build
 
 ## Automatic rollback via deploy script
 
-When you deploy with `bash infra/deploy.sh`, rollback is **automatic** if a build, migration, command (`trap ERR`), or post-deploy health gate fails: the script switches back to the previous commit (`OLD_SHA`) and restores its `compose.vps.yaml` (`docker compose up -d --build --remove-orphans`, which removes `lb`/`redis`/workers cleanly when rolling back to `pre-phase1-stable` without deleting volumes). For rolling back from the `lb`-based compose back to `pre-phase1-stable`, `infra/rollback.sh` is `lb`-aware and uses `manage.py export_rollback_data` (excludes `Job`/`LaneTurn`/`IdempotencyRecord` and strips `Document.source_pdf` so old-code `loaddata` succeeds).
+When you deploy with `bash infra/deploy.sh`, rollback is **automatic** if a build, migration, command (`trap ERR`), or post-deploy health gate fails. Current behavior (2026-12-28): the script switches back to `OLD_SHA` and previous `compose.vps.yaml`, **re-tags the image IDs pinned before build** back onto their compose image refs, and runs **`up -d --no-build --remove-orphans`** (fast rollback in seconds — **no image rebuild** — followed by graceful `lb` reload). It **leaves Postgres untouched by default** so rows users wrote during deploy are not wiped; set `NBAI_AUTO_RESTORE_DB=1` only if you intentionally want the pre-deploy `pg.dump` restored (wipes post-backup DB changes).
+For rolling back from the `lb`-based compose all the way to `pre-phase1-stable`, use `infra/rollback.sh` (`lb`-aware) and restore the matching frontend `dist` (see above) — not `deploy.sh` alone, because `pre-phase1-stable` expects a different frontend protocol and SQLite `DATABASE_URL`.
 
-## Intermediate rollback (stay on Postgres, revert a single Phase 1 commit)
+## Intermediate rollback (stay on Postgres, go back to a known-good commit)
 
-Because Phase 1 commits are incremental, you can revert one bad commit without touching the DB engine:
+**Do NOT run raw `docker compose up -d --build` manually** — it recreates both web replicas together and skips pre-deploy backup/auto-rollback. Use `infra/deploy.sh` with the known-good commit SHA (it takes a pre-deploy DB backup, builds while live, rolls web replicas one at a time, and auto-rolls back on health-gate failure):
 
 ```bash
 cd /opt/nbai
-git log --oneline -8
-git revert --no-edit <bad_commit_sha>
-docker compose -f infra/compose.vps.yaml --env-file .env up -d --build
+git log --oneline -10 origin/main
+bash infra/deploy.sh <good_commit_sha>
 ```
+
+Or to permanently fix `main` with a revert commit (on your PC, with commit/push approval):
+1. `git revert --no-edit <bad_commit_sha>`, run full tests, push to `main`.
+2. On VPS run `bash infra/deploy.sh` (deploys fixed `origin/main`).

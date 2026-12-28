@@ -1,4 +1,7 @@
-# Handoff (Phase 1 — working image → text OCR, 2026-11-21)
+> **📌 Archive note (2026-12-28):** This file is a **historical engine/mobile handoff from 2026-11-21** (Java `ocr/` engine and early `ocr-api/` mobile plan — `ocr-api/`/`deploy/` are not the live web stack).
+> If you are taking over the **live production web app** at `https://handwriting.maxdigitaltechnologies.com`, go to **[`docs/PRODUCTION_HANDOVER.md`](docs/PRODUCTION_HANDOVER.md)** and [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+
+# Handoff (Phase 1 — working image → text OCR, 2026-11-21 — HISTORICAL)
 
 > **Current plan (Phase 5B note).** The mobile app **uploads the user-selected image to a hosted OCR API** (it needs connectivity for OCR), receives the **exact Raw OCR text**, and keeps the editable reviewed text separate from it.
 > The hosted API wraps this engine on a Linux server (`ocr-api/`, contract `ocr-api/openapi.yaml`; deployment preparation `deploy/RUNBOOK.md`; **not deployed**, hosted-model permission and production authentication still open).

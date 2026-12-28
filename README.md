@@ -1,4 +1,19 @@
-# notebook-ai
+> ## 📌 Taking over the LIVE web app? Start here first
+> **This repository contains two different projects.** The text below (`# notebook-ai`, Java 21 / JavaFX, `src/`, Gradle) is the **standalone offline desktop app** — **not** the live hosted web service.
+>
+> The **live production web application** (`https://handwriting.maxdigitaltechnologies.com`, running on a Hostinger VPS with PostgreSQL 16 + RLS, Django, React, Python ONNX OCR, job queues and Ollama) lives in:
+> - **`backend/`** — Django REST API + job queue + RLS (`infra/compose.vps.yaml`)
+> - **`frontend/`** — React + TypeScript Vite SPA (static `dist/` served by **host nginx**)
+> - **`ocr-service/`** — Python FastAPI + ONNX Runtime OCR + Ollama client
+> - **`infra/`** — `compose.vps.yaml`, `deploy.sh`, `backup.sh`, `rollback.sh` (NOT `deploy/` — `deploy/` and `ocr-api/` are an older, **undeployed** Caddy/JWT mobile prototype!)
+>
+> **Start with these docs (all updated 2026-12-28):**
+> 1. **[`docs/PRODUCTION_HANDOVER.md`](docs/PRODUCTION_HANDOVER.md)** — master "start here" handover for a new owner (access, secrets, env vars, security, backups, rollback, recovery commands, test suite).
+> 2. **[`docs/OPERATIONS.md`](docs/OPERATIONS.md)** — live operations runbook & command cheat sheet.
+> 3. **[`docs/DEPLOY.md`](docs/DEPLOY.md)** — current deploy procedures (`infra/deploy.sh` + frontend `scp`).
+> 4. **[`AGENTS.md`](AGENTS.md)** — non-negotiable rules for AI coding agents.
+
+# notebook-ai (Legacy Standalone Desktop App — Java/JavaFX)
 
 **Offline handwritten-text OCR for the desktop.** Open photos or scans of handwritten (or printed) notes,
 prepare each image (rotate / straighten / crop), extract the text, review and correct it region by region,
@@ -8,7 +23,7 @@ Pure **Java 21** + **JavaFX 21** user interface + **ONNX Runtime 1.22 (CPU)** ru
 **PaddleOCR PP-OCRv6_small** detector and recognizer. No Python, no server, no GPU, and **no network access
 at runtime** — your images and text never leave your machine.
 
-> **Scope of that statement:** it describes the **desktop application**. The repository also contains a separate, **not yet deployed** hosted OCR backend for the mobile app (`ocr-api/`, `deploy/`): the mobile app uploads the selected image over HTTPS, receives the exact Raw OCR text and keeps its editable reviewed text separate. See [Hosted OCR backend](#hosted-ocr-backend-for-the-mobile-app-not-deployed).
+> **Scope of that statement:** everything below this banner describes the **Java desktop application**. The separate `ocr-api/` + `deploy/` Caddy/JWT mobile API prototype is **not** the production web app and remains undeployed — the live web app is `backend/` + `frontend/` + `ocr-service/` (see the handover banner at the very top of this file).
 
 | | |
 |---|---|
